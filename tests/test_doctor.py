@@ -53,6 +53,14 @@ def write_stack(tdir: pathlib.Path) -> None:
     )
 
 
+def mv_rule(key: str, value: str) -> dict[str, Any]:
+    return {
+        "name": f"keel-stack: new issue -> notify [{key}={value}]",
+        "filters": [{"id": "sentry.rules.filters.tagged_event.TaggedEventFilter", "key": key, "match": "eq", "value": value}],
+        "actions": [{"id": mv.WEBHOOK_ACTION, "service": "webhooks"}],
+    }
+
+
 def by_cap(report: dict[str, Any], service: str) -> dict[str, dict[str, Any]]:
     svc = next(s for s in report["services"] if s["name"] == service)
     return {c["capability"]: c for c in svc["capabilities"]}
@@ -174,10 +182,58 @@ def main() -> int:
                 sw = rep_w["services"][0]
                 up = {c["capability"]: c for c in sw["capabilities"]}["uptime"]
                 check(
-                    "worker without probes: uptime really missing, so level_if_verified is None too; hint explains heartbeats do not replace probes",
-                    up["status"] == "missing" and sw["level_if_verified"] is None and any("心跳不能代替拨测" in n for n in up["next_steps"]),
+                    "kind api (default) without probes: uptime really missing, level_if_verified None, hint suggests kind: worker",
+                    up["status"] == "missing" and sw["level_if_verified"] is None and any("kind: worker" in n for n in up["next_steps"]),
                     json.dumps(sw, ensure_ascii=False)[:400],
                 )
+                wstack["services"][0]["kind"] = "worker"
+                (wdir / "stack.yml").write_text(yaml.safe_dump(wstack), encoding="utf-8")
+                rep_w = json.loads(run(["doctor", "--json"], wdir, {**env_nc, "ALERT_WEBHOOK_P1_OPS": FEISHU_URL}).stdout)
+                sw = rep_w["services"][0]
+                caps = {c["capability"]: c for c in sw["capabilities"]}
+                check(
+                    "kind worker: uptime n/a, heartbeat required from L0; only unverified items left -> could reach L2 (no deploy markers declared)",
+                    sw["kind"] == "worker" and caps["uptime"]["status"] == "n/a" and caps["heartbeat"]["required"]
+                    and caps["heartbeat"]["status"] == "unverified" and sw["level_if_verified"] == "L2",
+                    json.dumps(sw, ensure_ascii=False)[:500],
+                )
+                env_w = {**env_nc, "ALERT_WEBHOOK_P1_OPS": FEISHU_URL}
+                env_w.pop("ALERT_WEBHOOK_P0_PROD", None)
+                caps = {c["capability"]: c for c in json.loads(run(["doctor", "--json"], wdir, env_w).stdout)["services"][0]["capabilities"]}
+                check("tier standard routes to p1_ops by default", caps["notify"]["status"] == "ok" and "p1_ops" in caps["notify"]["summary"], caps["notify"]["summary"])
+                wstack["providers"]["notify"] = {"provider": "feishu", "tier_routes": {"standard": "p0_prod"}}
+                (wdir / "stack.yml").write_text(yaml.safe_dump(wstack), encoding="utf-8")
+                caps = {c["capability"]: c for c in json.loads(run(["doctor", "--json"], wdir, env_nc).stdout)["services"][0]["capabilities"]}
+                check("providers.notify.tier_routes overrides the tier default", "p0_prod" in caps["notify"]["summary"] and caps["notify"]["status"] == "ok", caps["notify"]["summary"])
+                wstack["services"][0].pop("heartbeats")
+                (wdir / "stack.yml").write_text(yaml.safe_dump(wstack), encoding="utf-8")
+                p_bad = run(["doctor"], wdir, env_nc)
+                check("kind worker without heartbeats is rejected with an explanation", p_bad.returncode == 2 and "needs at least one heartbeat" in p_bad.stderr, p_bad.stderr[:300])
+            with tempfile.TemporaryDirectory(prefix="keel-doctor-tag-") as gd:
+                gdir = pathlib.Path(gd)
+                state.add_project("mono", "31", first_event=True)
+                state.sentry_plugins["mono"] = {"enabled": True, "config": [{"name": "urls", "value": relay_hook}]}
+                state.sentry_rules["mono"] = [mv_rule("component", "api")]
+                state.sentry_tag_values[("mono", "component")] = ["api"]
+                gstack = {
+                    "version": 1, "presets": ["minimal"],
+                    "providers": {"errors": {"provider": "sentry", "project": "mono", "tag_key": "component"},
+                                  "notify": {"provider": "feishu", "relay_url": "https://relay.example.com"}},
+                    "services": [{"name": n, "tier": "critical", "level": "L1", "probes": {"readiness": f"https://{n}.example.com/"}} for n in ("api", "jobs")],
+                }
+                (gdir / "stack.yml").write_text(yaml.safe_dump(gstack), encoding="utf-8")
+                rep_g = json.loads(run(["doctor", "--json"], gdir, env).stdout)
+                ea, ej = by_cap(rep_g, "api")["errors"], by_cap(rep_g, "jobs")["errors"]
+                check("shared project + tag_key: api has events tagged component=api and its own filtered rule -> ok", ea["status"] == "ok", json.dumps(ea, ensure_ascii=False)[:400])
+                bad = {c["name"]: c["ok"] for c in ej["checks"]}
+                check(
+                    "shared project + tag_key: jobs is partial (no component=jobs events, no rule for it) even though the project has events",
+                    ej["status"] == "partial" and bad.get("应用已上报过错误（tag component=jobs）") is False
+                    and bad.get("新 issue 告警规则（发往 webhook），只看 component=jobs") is False
+                    and any("component=jobs" in n for n in ej["next_steps"]),
+                    json.dumps(ej, ensure_ascii=False)[:600],
+                )
+            calls_before = len(state.calls)
             p_off = run(["doctor", "--offline", "--json"], tdir, env)
             check("--offline never calls provider APIs even with credentials", json.loads(p_off.stdout)["offline"] is True and len(state.calls) == calls_before)
 
@@ -190,7 +246,7 @@ def main() -> int:
 
             # Self-hosted (free) option: declaration/config checks only
             (tdir / "stack.yml").write_text(
-                yaml.safe_dump({"version": 1, "presets": ["full-oss"], "services": [{"name": "api", "tier": "standard", "level": "L1", "probes": {"readiness": "https://api.example.com/readyz"}}]}),
+                yaml.safe_dump({"version": 1, "presets": ["full-oss"], "services": [{"name": "api", "tier": "critical", "level": "L1", "probes": {"readiness": "https://api.example.com/readyz"}}]}),
                 encoding="utf-8",
             )
             rep_self = json.loads(run(["doctor", "--json"], tdir, env).stdout)

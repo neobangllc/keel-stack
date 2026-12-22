@@ -21,13 +21,14 @@ version: 1
 service:
   name: billing-api            # required; OpenTelemetry service.name
   namespace: payments          # OpenTelemetry service.namespace (informational in v1)
+  kind: api                    # api | worker | cron (default api); decides what proves it is alive (§5)
   tier: critical               # critical | standard | best-effort (default standard)
   level: L2                    # target onboarding level L0-L3 (default L1)
   owner: team-payments
   runbook: https://docs.example.com/runbooks/billing-api
-  alert_route: p0_prod         # optional route override
+  alert_route: p0_prod         # optional route override (default: by tier, §4)
   providers:                   # which service covers each capability (section 3)
-    errors: { provider: sentry, project: billing-api }
+    errors: { provider: sentry, project: billing-api }   # shared project? add tag_key (§3)
     uptime: betterstack
     notify: { provider: feishu, route: p0_prod }
     heartbeat: betterstack
@@ -54,7 +55,8 @@ service:
 |---|---|
 | `name` | Must equal the OTel resource attribute `service.name` the service emits. It is the join key for every signal (the `service` label, keel Contract A). |
 | `providers` | Which service covers each capability (section 3). Credentials never go in this file. |
-| `tier` | How critical the service is. Drives default objectives and alert levels (§4). |
+| `kind` | `api` serves HTTP and is probed from outside. `worker` and `cron` have no HTTP port, so their heartbeats prove they are alive; they must declare at least one heartbeat (§5). |
+| `tier` | How critical the service is. Drives default objectives and the default alert route (§4). |
 | `level` | The onboarding level the service commits to. Signals required by that level count toward health state and conformance (§5). |
 | `probes.readiness` / `probes.liveness` | Synthetic HTTP checks. The availability SLI uses readiness, falling back to liveness. |
 | `slo.objectives.availability.target` | Share of successful probes over the time window. |
@@ -84,6 +86,15 @@ A service is healthy-by-construction when every capability it needs is covered b
 
 **Why Better Stack for uptime.** It is common with startups, the free plan covers 10 monitors and heartbeats, and it has a plain JSON REST API with a bearer token. That makes "is /healthz covered?" a single API call. It also covers the `heartbeat` capability with the same account.
 
+**One Sentry project for several services.** Services built from one repository often share a Sentry project (`providers.errors.project`). To tell them apart, set `tag_key` to a tag every event carries, for example `server_name` (Sentry SDKs set it from the host or from an option) or a custom `component` tag. `tag_value` defaults to the service name. Then:
+- doctor checks that events with `tag_key=tag_value` arrived, not just any event in the project;
+- each service gets its own new-issue alert rule, filtered on its tag.
+
+```yaml
+providers:
+  errors: { provider: sentry, project: nichepop-backend, tag_key: server_name }
+```
+
 **Sentry to Feishu.** Sentry has no native Feishu integration. `keel-stack setup` configures a Sentry alert rule that sends new issues to `<relay_url>/webhook/sentry`. The keel-stack alert-relay turns them into Feishu cards using the shared notifier. The relay must therefore be reachable from the internet (`providers.notify.relay_url`).
 
 ### Signals the self-hosted (free) option uses
@@ -106,16 +117,33 @@ A service is healthy-by-construction when every capability it needs is covered b
 
 The default time window is 30 days, rolling. Every value can be overridden per service.
 
+**Alert routes by tier.** A service's alerts go to the route for its tier:
+
+| Tier | Default route | Webhook variable |
+|---|---|---|
+| `critical` | `p0_prod` | `ALERT_WEBHOOK_P0_PROD` |
+| `standard` | `p1_ops` | `ALERT_WEBHOOK_P1_OPS` |
+| `best-effort` | `p1_ops` | `ALERT_WEBHOOK_P1_OPS` |
+
+If a route's variable is not set, `ALERT_WEBHOOK_URL` is used. Precedence, highest first:
+1. the service's `providers.notify.route`;
+2. its `alert_route`;
+3. a stack-wide `providers.notify.route` in `stack.yml`;
+4. `providers.notify.tier_routes` in `stack.yml`, for example `tier_routes: { standard: p0_prod }`;
+5. the defaults above.
+
 ## 5. Onboarding levels
 
-Levels are cumulative sets of capabilities. `level` is the target; `keel-stack doctor` reports the level actually reached, which is the highest level whose capabilities are all connected.
+Levels are cumulative sets of capabilities. `level` is the target; `keel-stack doctor` reports the level actually reached, which is the highest level whose capabilities are all connected. What proves a service is alive depends on its `kind`:
 
-| Level | Adds | Meaning |
-|---|---|---|
-| L0 | `uptime` + `notify` | Someone gets told when the service is down |
-| L1 | + `errors` | Errors are captured and alerted |
-| L2 | + `heartbeat` (only when `heartbeats[]` is non-empty) | Background jobs are watched |
-| L3 | + `deploy_markers` | Changes are recorded next to errors and alerts |
+| Level | `kind: api` | `kind: worker` / `cron` | Meaning |
+|---|---|---|---|
+| L0 | `uptime` + `notify` | `heartbeat` + `notify` | Someone gets told when the service is down |
+| L1 | + `errors` | + `errors` | Errors are captured and alerted |
+| L2 | + `heartbeat` (only when `heartbeats[]` is non-empty) | nothing new (heartbeats are already L0) | Background jobs are watched |
+| L3 | + `deploy_markers` | + `deploy_markers` | Changes are recorded next to errors and alerts |
+
+A worker or cron job that does declare `probes` gets them checked from L0 as well.
 
 ## 6. Alignment with industry standards
 

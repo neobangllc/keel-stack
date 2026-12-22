@@ -28,7 +28,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from . import notify
-from .health.model import load_service_health
+from .health.model import load_service_health, sentry_tag
 from .vendors import betterstack, feishu, sentry
 from .vendors.http import VendorError, request_json
 
@@ -149,7 +149,8 @@ def verify_errors(svc: dict[str, Any], res: CapVerify, yes: bool, marker: str, t
         res.steps.append(Step("确认送达", "planned", f"等待 {sentry_check} → 新 issue 告警规则触发 → {relay_check}"))
         return
     try:
-        event_id = sentry.send_test_event(dsn, message, svc["name"])
+        tag = sentry_tag(svc)
+        event_id = sentry.send_test_event(dsn, message, svc["name"], {tag[0]: tag[1]} if tag else None)
     except VendorError as exc:
         res.steps.append(Step("发送测试错误", "failed", str(exc)))
         return

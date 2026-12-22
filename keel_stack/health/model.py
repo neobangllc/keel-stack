@@ -31,6 +31,11 @@ HEALTH_FILE_VERSION = 1
 
 TIERS = ("critical", "standard", "best-effort")
 LEVELS = ("L0", "L1", "L2", "L3")
+KINDS = ("api", "worker", "cron")
+DEFAULT_KIND = "api"
+# Default alert route per tier; stack.yml providers.notify.tier_routes overrides it,
+# and a service's providers.notify.route / alert_route overrides both.
+DEFAULT_TIER_ROUTES: dict[str, str] = {"critical": "p0_prod", "standard": "p1_ops", "best-effort": "p1_ops"}
 
 # Default objectives per tier (all overridable in the declaration). Targets are
 # fractions in (0, 1), as in OpenSLO `objectives[].target`.
@@ -69,6 +74,7 @@ BUDGETING_METHOD = "Occurrences"
 CONTRACT_FIELDS = (
     "name",
     "namespace",
+    "kind",
     "tier",
     "level",
     "owner",
@@ -90,20 +96,61 @@ CAPABILITIES: dict[str, tuple[str, ...]] = {
     "heartbeat": ("betterstack", "keel-stack", "none"),
     "deploy_markers": ("sentry", "keel-stack", "none"),
 }
-# Onboarding levels are cumulative sets of capabilities.
-LEVEL_CAPABILITIES: dict[str, tuple[str, ...]] = {
-    "L0": ("uptime", "notify"),
-    "L1": ("errors",),
-    "L2": ("heartbeat",),
-    "L3": ("deploy_markers",),
+# Onboarding levels are cumulative sets of capabilities. What proves a service is
+# alive depends on its kind: an api is probed from outside (uptime); a worker or
+# cron job has no HTTP port, so its heartbeats are its L0 signal.
+LEVEL_CAPABILITIES: dict[str, dict[str, tuple[str, ...]]] = {
+    "api": {
+        "L0": ("uptime", "notify"),
+        "L1": ("errors",),
+        "L2": ("heartbeat",),
+        "L3": ("deploy_markers",),
+    },
+    "worker": {
+        "L0": ("heartbeat", "notify"),
+        "L1": ("errors",),
+        "L2": (),
+        "L3": ("deploy_markers",),
+    },
 }
+LEVEL_CAPABILITIES["cron"] = LEVEL_CAPABILITIES["worker"]
 
 
-def capabilities_for_level(level: str) -> list[str]:
+def capabilities_for_level(level: str, kind: str = DEFAULT_KIND) -> list[str]:
     caps: list[str] = []
     for lv in LEVELS[: LEVELS.index(level) + 1]:
-        caps.extend(LEVEL_CAPABILITIES[lv])
+        caps.extend(LEVEL_CAPABILITIES[kind][lv])
     return caps
+
+
+def required_capabilities(svc: dict[str, Any], level: str | None = None) -> list[str]:
+    """Capabilities a resolved service needs for `level` (default: its target level).
+
+    A worker / cron job that does declare probes gets them checked from L0 too:
+    a declared probe nobody watches would be a silent gap.
+    """
+    kind = str(svc.get("kind") or DEFAULT_KIND)
+    caps = capabilities_for_level(level or str(svc["level"]), kind)
+    if kind != "api" and svc.get("probes") and "uptime" not in caps:
+        caps.insert(0, "uptime")
+    return caps
+
+
+def sentry_tag(svc: dict[str, Any]) -> tuple[str, str] | None:
+    """(tag_key, tag_value) that identifies this service inside a shared Sentry project, if any."""
+    cfg = (svc.get("providers") or {}).get("errors") or {}
+    if cfg.get("provider") == "sentry" and cfg.get("tag_key"):
+        return str(cfg["tag_key"]), str(cfg.get("tag_value") or svc["name"])
+    return None
+
+
+def capability_levels(kind: str = DEFAULT_KIND) -> dict[str, str]:
+    """Capability -> the level that first requires it, for this kind of service."""
+    out: dict[str, str] = {}
+    for lv in LEVELS:
+        for cap in LEVEL_CAPABILITIES[kind][lv]:
+            out.setdefault(cap, lv)
+    return out
 
 
 def _normalize_providers(raw: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
@@ -155,9 +202,28 @@ def _resolve_providers(decl: dict[str, Any], stack_eff: dict[str, Any]) -> dict[
         out[capname] = entry
     if out["errors"].get("provider") == "sentry":
         out["errors"].setdefault("project", str(decl["name"]))
+        if out["errors"].get("tag_key"):
+            # tag_value is per service: a stack-wide default would make every service look the same.
+            out["errors"]["tag_value"] = str(declared.get("errors", {}).get("tag_value") or decl["name"])
+        else:
+            out["errors"].pop("tag_value", None)
+    out["notify"].pop("tier_routes", None)
     if out["notify"].get("provider") and out["notify"]["provider"] != "none":
-        out["notify"].setdefault("route", str(decl.get("alert_route") or "p0_prod"))
+        out["notify"]["route"] = service_route(decl, declared.get("notify", {}), defaults.get("notify", {}))
     return out
+
+
+def service_route(decl: dict[str, Any], declared_notify: dict[str, Any], default_notify: dict[str, Any]) -> str:
+    """Alert route for a service: its own notify.route > alert_route > stack-wide route > tier route."""
+    if declared_notify.get("route"):
+        return str(declared_notify["route"])
+    if decl.get("alert_route"):
+        return str(decl["alert_route"])
+    if default_notify.get("route"):
+        return str(default_notify["route"])
+    tier = str(decl.get("tier") or DEFAULT_TIER)
+    routes = {**DEFAULT_TIER_ROUTES, **(default_notify.get("tier_routes") or {})}
+    return str(routes[tier])
 
 
 _DURATION_RE = re.compile(r"^([0-9]+)(s|m|h|d|w)$")
@@ -276,6 +342,7 @@ def _resolve(decl: dict[str, Any], source: str, stack_eff: dict[str, Any] | None
     return {
         "name": str(decl["name"]),
         "namespace": str(decl.get("namespace") or ""),
+        "kind": str(decl.get("kind") or DEFAULT_KIND),
         "tier": tier,
         "level": str(decl.get("level") or DEFAULT_LEVEL),
         "owner": str(decl.get("owner") or ""),
@@ -308,8 +375,13 @@ def _semantic_errors(svc: dict[str, Any], label: str) -> list[str]:
     beat_names = [h["name"] for h in svc["heartbeats"]]
     if len(beat_names) != len(set(beat_names)):
         errs.append(f"{label}: heartbeat names must be unique")
-    if svc["level"] in ("L0",) and not svc["probes"]:
+    if svc["kind"] == "api" and svc["level"] in ("L0",) and not svc["probes"]:
         errs.append(f"{label}: level L0 needs at least one probe (probes.liveness or probes.readiness)")
+    if svc["kind"] in ("worker", "cron") and not svc["heartbeats"]:
+        errs.append(
+            f"{label}: kind {svc['kind']} has no HTTP port to probe, so it needs at least one heartbeat "
+            "(heartbeats: [{name: ..., max_age: ...}]) to show it is alive"
+        )
     for dim, o in svc["slo"]["objectives"].items():
         if not 0 < o["target"] < 1:
             errs.append(f"{label}: slo.objectives.{dim}.target must be a fraction between 0 and 1 (exclusive)")

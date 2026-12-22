@@ -11,6 +11,7 @@ from .http import VendorError, request_json
 DEFAULT_URL = "https://sentry.io"
 WEBHOOK_ACTION = "sentry.rules.actions.notify_event_service.NotifyEventServiceAction"
 FIRST_SEEN_CONDITION = "sentry.rules.conditions.first_seen_event.FirstSeenEventCondition"
+TAGGED_EVENT_FILTER = "sentry.rules.filters.tagged_event.TaggedEventFilter"
 RULE_NAME = "keel-stack: new issue -> notify"
 
 
@@ -63,6 +64,11 @@ class SentryClient:
         path = f"/organizations/{urllib.parse.quote(self.org)}/releases/?project={project_id}&per_page=1"
         return self._call("GET", path) or []
 
+    def tag_values(self, slug: str, key: str) -> list[str]:
+        """Values seen for tag `key` in the project (empty when the tag was never sent)."""
+        data = self._call("GET", f"{self._p(slug)}/tags/{urllib.parse.quote(key)}/values/") or []
+        return [str(v.get("value")) for v in data if isinstance(v, dict) and v.get("value") is not None]
+
     def event(self, slug: str, event_id: str) -> dict[str, Any] | None:
         return self._call("GET", f"{self._p(slug)}/events/{event_id}/")
 
@@ -78,17 +84,8 @@ class SentryClient:
         self._call("POST", f"{self._p(slug)}/plugins/webhooks/")  # enable
         self._call("PUT", f"{self._p(slug)}/plugins/webhooks/", {"urls": url})
 
-    def create_rule(self, slug: str) -> dict[str, Any]:
-        body = {
-            "name": RULE_NAME,
-            "actionMatch": "any",
-            "filterMatch": "all",
-            "frequency": 30,
-            "conditions": [{"id": FIRST_SEEN_CONDITION}],
-            "filters": [],
-            "actions": [{"id": WEBHOOK_ACTION, "service": "webhooks"}],
-        }
-        return self._call("POST", f"{self._p(slug)}/rules/", body)
+    def create_rule(self, slug: str, tag: tuple[str, str] | None = None) -> dict[str, Any]:
+        return self._call("POST", f"{self._p(slug)}/rules/", rule_body(tag))
 
 
 def plugin_urls(plugin: dict[str, Any] | None) -> list[str]:
@@ -100,21 +97,48 @@ def plugin_urls(plugin: dict[str, Any] | None) -> list[str]:
     return []
 
 
-def has_webhook_rule(rules: list[dict[str, Any]]) -> bool:
+def rule_name(tag: tuple[str, str] | None = None) -> str:
+    return RULE_NAME + (f" [{tag[0]}={tag[1]}]" if tag else "")
+
+
+def rule_body(tag: tuple[str, str] | None = None) -> dict[str, Any]:
+    """New-issue rule that calls the WebHooks plugin; with a tag, only for events carrying it."""
+    return {
+        "name": rule_name(tag),
+        "actionMatch": "any",
+        "filterMatch": "all",
+        "frequency": 30,
+        "conditions": [{"id": FIRST_SEEN_CONDITION}],
+        "filters": [{"id": TAGGED_EVENT_FILTER, "key": tag[0], "match": "eq", "value": tag[1]}] if tag else [],
+        "actions": [{"id": WEBHOOK_ACTION, "service": "webhooks"}],
+    }
+
+
+def _rule_tag_ok(rule: dict[str, Any], tag: tuple[str, str] | None) -> bool:
+    if tag is None:
+        return True
     return any(
-        a.get("id") == WEBHOOK_ACTION and a.get("service") == "webhooks"
+        f.get("id") == TAGGED_EVENT_FILTER and f.get("key") == tag[0] and f.get("value") == tag[1] and f.get("match", "eq") == "eq"
+        for f in rule.get("filters") or []
+    )
+
+
+def has_webhook_rule(rules: list[dict[str, Any]], tag: tuple[str, str] | None = None) -> bool:
+    """A rule that calls the webhooks plugin (and, with a tag, filters on it)."""
+    return any(
+        a.get("id") == WEBHOOK_ACTION and a.get("service") == "webhooks" and _rule_tag_ok(r, tag)
         for r in rules
         for a in r.get("actions") or []
     )
 
 
-def alert_path_status(client: SentryClient, slug: str, relay_url: str) -> tuple[bool, bool, str]:
+def alert_path_status(client: SentryClient, slug: str, relay_url: str, tag: tuple[str, str] | None = None) -> tuple[bool, bool, str]:
     """(plugin_ok, rule_ok, detail) for the Sentry -> relay webhook path."""
     plugin = client.webhooks_plugin(slug)
     target = relay_webhook_url(relay_url) if relay_url else ""
     urls = plugin_urls(plugin)
     plugin_ok = bool(plugin and plugin.get("enabled")) and (any(u.startswith(target) for u in urls) if target else bool(urls))
-    rule_ok = has_webhook_rule(client.rules(slug))
+    rule_ok = has_webhook_rule(client.rules(slug), tag)
     return plugin_ok, rule_ok, ", ".join(mask_url(u) for u in urls) if urls else "no webhook URL configured"
 
 
@@ -136,7 +160,7 @@ def parse_dsn(dsn: str) -> tuple[str, str, str]:
     return f"{parts.scheme}://{netloc}{prefix}", parts.username, project_id
 
 
-def send_test_event(dsn: str, message: str, service: str) -> str:
+def send_test_event(dsn: str, message: str, service: str, extra_tags: dict[str, str] | None = None) -> str:
     """Send one error event through the envelope endpoint. Returns the event id."""
     import datetime
     import json
@@ -155,7 +179,7 @@ def send_test_event(dsn: str, message: str, service: str) -> str:
         "message": {"formatted": message},
         "fingerprint": [message],  # unique message -> new issue -> "first seen" alert rule fires
         "environment": "keel-stack-verify",
-        "tags": {"keel_stack_verify": "1", "service": service},
+        "tags": {"keel_stack_verify": "1", "service": service, **(extra_tags or {})},
     }
     envelope = "\n".join(
         [json.dumps({"event_id": event_id, "sent_at": now}), json.dumps({"type": "event"}), json.dumps(event)]

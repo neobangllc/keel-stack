@@ -23,7 +23,7 @@ import urllib.parse
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from .health.model import load_service_health
+from .health.model import load_service_health, sentry_tag
 from .vendors import sentry
 from .vendors.http import VendorError
 
@@ -57,7 +57,7 @@ def _relay_target(relay_url: str) -> tuple[str, str]:
     return url, sentry.mask_url(url)
 
 
-def setup_service(svc: dict[str, Any], apply: bool) -> ServiceSetup:
+def setup_service(svc: dict[str, Any], apply: bool, shared_with: str | None = None) -> ServiceSetup:
     errors_cfg = svc["providers"]["errors"]
     notify_cfg = svc["providers"]["notify"]
     slug = str(errors_cfg.get("project") or svc["name"])
@@ -79,16 +79,23 @@ def setup_service(svc: dict[str, Any], apply: bool) -> ServiceSetup:
             hook = sentry.relay_webhook_url(relay) if relay else "<relay_url>/webhook/sentry"
             res.actions.append(Action("Sentry 项目", "planned", f"使用 {where}；不存在时在 providers.errors.team（或 SENTRY_TEAM）里创建（补齐上面的前提后才能确认）"))
             res.actions.append(Action("Webhook → alert-relay", "planned", f"启用 WebHooks 插件并指向 {hook}（保留已有的 webhook）"))
-            res.actions.append(Action("新 issue 告警规则", "planned", f"创建「{sentry.RULE_NAME}」：出现新 issue 时调用 webhook"))
+            tag = sentry_tag(svc)
+            res.actions.append(Action("新 issue 告警规则", "planned", f"创建「{sentry.rule_name(tag)}」：出现新 issue 时调用 webhook"))
         return res
     if notify_cfg.get("provider") != "feishu":
         res.actions.append(Action("通知渠道", "exists", f"notify 是 {notify_cfg.get('provider') or '未声明'}：relay 会按它的配置转发，不一定是飞书"))
     client = sentry.SentryClient(base, token, org)
     target, masked = _relay_target(relay)
+    tag = sentry_tag(svc)
 
     try:
         proj = client.project(slug)
-        if proj:
+        if shared_with:
+            # Project and webhook were handled for the first service; a tagged service still needs its own rule.
+            res.actions.append(Action("共用 Sentry 项目", "shared", f"和 {shared_with} 共用项目 {slug}，项目和 webhook 见上面的 {shared_with}"))
+            if not proj and apply:
+                proj = client.project(slug)
+        elif proj:
             res.actions.append(Action("Sentry 项目", "exists", f"{org}/{slug}"))
         else:
             team = str(errors_cfg.get("team") or os.environ.get("SENTRY_TEAM", "")).strip()
@@ -101,10 +108,12 @@ def setup_service(svc: dict[str, Any], apply: bool) -> ServiceSetup:
             else:
                 res.actions.append(Action("创建 Sentry 项目", "planned", f"{org}/{slug}（team {team}）"))
 
-        plugin = client.webhooks_plugin(slug) if proj else None
+        plugin = client.webhooks_plugin(slug) if proj and not shared_with else None
         urls = sentry.plugin_urls(plugin)
         ours = [u for u in urls if u.startswith(sentry.relay_webhook_url(relay))]
-        if plugin and plugin.get("enabled") and ours == [target]:
+        if shared_with:
+            pass
+        elif plugin and plugin.get("enabled") and ours == [target]:
             res.actions.append(Action("Webhook → alert-relay", "exists", masked))
         else:
             keep = [u for u in urls if u not in ours]
@@ -117,13 +126,15 @@ def setup_service(svc: dict[str, Any], apply: bool) -> ServiceSetup:
                 res.actions.append(Action("Webhook → alert-relay", "planned", "启用 WebHooks 插件并指向 " + note))
 
         rules = client.rules(slug) if proj else []
-        if sentry.has_webhook_rule(rules):
-            res.actions.append(Action("新 issue 告警规则", "exists", "已有发往 webhook 的规则"))
+        rule = sentry.rule_name(tag)
+        when = f"出现带 {tag[0]}={tag[1]} 的新 issue 时调用 webhook" if tag else "出现新 issue 时调用 webhook"
+        if sentry.has_webhook_rule(rules, tag):
+            res.actions.append(Action("新 issue 告警规则", "exists", "已有发往 webhook 的规则" + (f"（{tag[0]}={tag[1]}）" if tag else "")))
         elif apply:
-            client.create_rule(slug)
-            res.actions.append(Action("新 issue 告警规则", "done", f"已创建「{sentry.RULE_NAME}」"))
+            client.create_rule(slug, tag)
+            res.actions.append(Action("新 issue 告警规则", "done", f"已创建「{rule}」"))
         else:
-            res.actions.append(Action("新 issue 告警规则", "planned", f"创建「{sentry.RULE_NAME}」：出现新 issue 时调用 webhook"))
+            res.actions.append(Action("新 issue 告警规则", "planned", f"创建「{rule}」：{when}"))
     except VendorError as exc:
         res.actions.append(Action("Sentry API", "failed", str(exc)))
         return res
@@ -147,6 +158,9 @@ def run_setup(eff: dict[str, Any], base_dir: pathlib.Path, only: str | None = No
         _, _, org = sentry.credentials(str(errors_cfg.get("organization") or ""))
         key = (org, slug, str(svc["providers"]["notify"].get("relay_url") or ""))
         if key in wired:
+            if sentry_tag(svc):
+                results.append(setup_service(svc, apply, shared_with=wired[key]))
+                continue
             shared = ServiceSetup(svc["name"], slug)
             shared.actions.append(Action("共用 Sentry 项目", "shared", f"和 {wired[key]} 共用项目 {slug}，接入步骤见上面的 {wired[key]}"))
             results.append(shared)
