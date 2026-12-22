@@ -199,11 +199,26 @@ def start(state: MockState) -> tuple[http.server.ThreadingHTTPServer, str]:
             if path.startswith("/api/v2/"):
                 if not self._auth(BETTERSTACK_TOKEN):
                     return self._send(401, {"errors": "Invalid Team API token"})
-                if path == "/api/v2/monitors":
+                if path == "/api/v2/monitors" and method == "GET":
                     page = int(query.get("page", ["1"])[0])
                     items = state.monitors[(page - 1) * 2: page * 2]  # 2 per page to exercise pagination
                     nxt = f"{base}/api/v2/monitors?page={page + 1}" if page * 2 < len(state.monitors) else None
                     return self._send(200, {"data": items, "pagination": {"next": nxt}})
+                for coll, items in (("monitors", state.monitors), ("heartbeats", state.heartbeats)):
+                    if path == f"/api/v2/{coll}" and method == "POST":
+                        item = {"id": f"{coll[:-1]}-{len(state.calls)}", "type": coll[:-1], "attributes": {**body, "paused": False, "status": "pending"}}
+                        items.append(item)
+                        return self._send(201, {"data": item})
+                    if path.startswith(f"/api/v2/{coll}/") and method in ("PATCH", "DELETE"):
+                        iid = path.split("/")[4]
+                        idx = next((i for i, it in enumerate(items) if str(it["id"]) == iid), None)
+                        if idx is None:
+                            return self._send(404, {"errors": "not found"})
+                        if method == "DELETE":
+                            items.pop(idx)
+                            return self._send(204)
+                        items[idx]["attributes"].update(body)
+                        return self._send(200, {"data": items[idx]})
                 if path == "/api/v2/heartbeats":
                     return self._send(200, {"data": state.heartbeats, "pagination": {"next": None}})
                 if path == "/api/v2/incidents" and method == "POST":

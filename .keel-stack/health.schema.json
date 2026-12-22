@@ -343,6 +343,11 @@
                         "keel-stack",
                         "none"
                       ]
+                    },
+                    "check_frequency": {
+                      "type": "integer",
+                      "minimum": 30,
+                      "description": "Better Stack check interval in seconds for monitors keel-stack creates (default by tier: critical / standard 180, best-effort 300; 180 is the shortest on the free plan)."
                     }
                   }
                 }

@@ -16,7 +16,8 @@ All notable changes to `keel-stack` are documented in this file.
   - `plan` reads each provider's real state and lists what is missing, what would be created and what would be changed. `--fail-on drift` turns it into a CI gate.
   - `apply` carries out the plan after confirmation (`--yes` in CI) and is idempotent.
   - Only resources keel-stack created are changed: Sentry rules carry the `keel-stack: ` name prefix. Deleting them needs `--prune`.
-  - Providers are plugins (`keel_stack/providers/`) that read state, compute the difference and apply one change. This release ships `sentry` and `feishu`.
+  - Providers are plugins (`keel_stack/providers/`) that read state, compute the difference and apply one change. This release ships `sentry`, `betterstack` and `feishu`.
+- **Better Stack is wired automatically.** For every probe URL no monitor covers, `apply` creates a monitor named `keel-stack: <service> <probe>`, checked every 180 s (critical / standard) or 300 s (best-effort), or at `providers.uptime.check_frequency`. For every declared heartbeat it creates `keel-stack: <name>`, with period + grace = `max_age`. It unpauses and re-times the monitors / heartbeats it created, and deletes them with `--prune` once they are no longer declared. Hand-made monitors and heartbeats count as coverage and are never touched.
 - **Credential references.** The optional `credentials:` block in `stack.yml` accepts only `${VAR}` references. Values come from the environment, or from `.env` next to `stack.yml`; doctor, verify, plan and apply all read `.env`.
 
 ### Fixed
