@@ -94,7 +94,8 @@ class SentryProvider(Provider):
             out.append(self.change("unknown", f"Sentry 项目 {where}", "有凭据后才能确认；不存在时新建", names))
             out.append(self.change("unknown", "WebHooks 插件 → alert-relay", "有凭据后才能确认是否已指向 alert-relay", names))
             for tag in self._wanted_rules(want):
-                out.append(self.change("unknown", f"告警规则「{api.rule_name(tag)}」", "有凭据后才能确认是否已存在", names))
+                tagged = [s["name"] for s in want["services"] if _svc_tag(s) == tag]
+                out.append(self.change("unknown", f"告警规则「{api.rule_name(tag)}」", "有凭据后才能确认是否已存在", tagged))
         return out
 
     @staticmethod
