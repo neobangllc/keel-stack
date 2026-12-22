@@ -147,7 +147,9 @@ def render_grafana_dashboards_provider_yaml() -> str:
 
 
 def render_grafana_alerting_yaml(eff: dict[str, Any]) -> str:
-    relay_url = "http://alert-relay:9095/webhook/grafana"
+    # Grafana expands environment variables in provisioning files; an empty token is
+    # ignored by alert-relay when it has no token configured either.
+    relay_url = "http://alert-relay:9095/webhook/grafana?token=${ALERT_RELAY_WEBHOOK_TOKEN}"
     doc = {
         "apiVersion": 1,
         "contactPoints": [

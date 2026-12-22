@@ -252,6 +252,23 @@ PRESETS: dict[str, dict[str, Any]] = {
 }
 
 
+# Top-level keys that configure the optional self-hosted stack. A stack.yml that
+# declares hosted providers and none of these runs in hosted-only mode.
+SELF_HOSTED_KEYS = ("metrics", "traces", "logs", "errors", "probes", "grafana", "otel", "collectors", "ingress")
+
+
+def is_hosted_only(raw_cfg: dict[str, Any]) -> bool:
+    """Hosted-only mode: `presets: []`, or no presets / self-hosted slots but a `providers:` block.
+
+    Then only alert-relay is rendered (it turns Sentry alerts into Feishu cards);
+    everything else is a hosted service checked by doctor / plan.
+    """
+    presets = raw_cfg.get("presets")
+    if presets is not None:
+        return len(presets) == 0
+    return bool(raw_cfg.get("providers")) and not any(k in raw_cfg for k in SELF_HOSTED_KEYS)
+
+
 def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     out = copy.deepcopy(base)
     for k, v in override.items():
@@ -372,9 +389,10 @@ def load_raw_yaml(config_path: pathlib.Path) -> dict[str, Any]:
 
 def resolve_config(raw_cfg: dict[str, Any]) -> dict[str, Any]:
     eff = copy.deepcopy(DEFAULT_CONFIG)
+    hosted = is_hosted_only(raw_cfg)
     presets = raw_cfg.get("presets")
     if presets is None:
-        presets = ["minimal"]
+        presets = [] if hosted else ["minimal"]
     eff["presets"] = list(presets)
 
     for preset_name in presets:
@@ -394,6 +412,15 @@ def resolve_config(raw_cfg: dict[str, Any]) -> dict[str, Any]:
         user_slot = raw_cfg.get(slot) if isinstance(raw_cfg.get(slot), dict) else {}
         if "external_endpoint" not in user_slot and eff[slot].get("provider") != preset_eff[slot].get("provider"):
             eff[slot]["external_endpoint"] = DEFAULT_CONFIG[slot]["external_endpoint"]
+
+    eff["mode"] = "hosted" if hosted else "self-hosted"
+    if hosted:
+        # Nothing self-hosted runs except alert-relay.
+        eff["grafana"]["enabled"] = False
+        for slot in ("metrics", "traces", "logs", "errors", "probes"):
+            eff[slot]["provider"] = "none"
+        for col in ("cadvisor", "postgres", "redis", "cron_heartbeat"):
+            eff["collectors"][col] = False
 
     # Ensure default routes are always present while respecting overrides
     merged_routes = dict(DEFAULT_ROUTES)

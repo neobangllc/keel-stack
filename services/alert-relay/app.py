@@ -63,6 +63,8 @@ def load_config() -> dict[str, Any]:
         "default_runbook_url": "",
         "service_runbooks": {},
         "service_routes": {},
+        "sentry_service_tags": {},
+        "sentry_project_services": {},
         "public_grafana_url": "http://127.0.0.1:3000",
         "has_loki": True,
         "has_tempo": False,
@@ -247,15 +249,19 @@ _SENTRY_LEVELS = {"fatal": "P0", "error": "P1", "warning": "P2", "info": "P2", "
 def process_sentry_webhook(cfg: dict[str, Any], payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Sentry (legacy WebHooks plugin) issue alert -> notify card via the shared notifier."""
     event = payload.get("event") if isinstance(payload.get("event"), dict) else {}
-    service = str(payload.get("project_slug") or payload.get("project") or "")
+    project = str(payload.get("project_slug") or payload.get("project") or "")
+    tags = {str(t[0]): str(t[1]) for t in event.get("tags") or [] if isinstance(t, (list, tuple)) and len(t) == 2}
+    # Which service is this? A shared project names it with a tag (sentry_service_tags);
+    # a project used by one service maps to it; otherwise the project slug is the name.
+    tag_key = str((cfg.get("sentry_service_tags") or {}).get(project) or "")
+    service = (tags.get(tag_key) if tag_key else "") or str((cfg.get("sentry_project_services") or {}).get(project) or "") or project
     level = str(payload.get("level") or event.get("level") or "error").lower()
     sev = _SENTRY_LEVELS.get(level, "P1")
     route = str((cfg.get("service_routes") or {}).get(service) or ("p0_prod" if sev == "P0" else "p1_ops"))
     title_text = str(event.get("title") or payload.get("message") or "Sentry issue")
-    tags = {str(t[0]): str(t[1]) for t in event.get("tags") or [] if isinstance(t, (list, tuple)) and len(t) == 2}
     lines = [f"**Source**: `sentry` | **Route**: `{route}` | **Level**: `{level}`"]
     if service:
-        lines.append(f"**Service**: `{service}`")
+        lines.append(f"**Service**: `{service}`" + (f" (Sentry project `{project}`)" if project and project != service else ""))
     if payload.get("culprit"):
         lines.append(f"**Culprit**: `{payload['culprit']}`")
     if tags.get("environment"):

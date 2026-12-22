@@ -88,7 +88,8 @@ A service is healthy-by-construction when every capability it needs is covered b
 
 **One Sentry project for several services.** Services built from one repository often share a Sentry project (`providers.errors.project`). To tell them apart, set `tag_key` to a tag every event carries, for example `server_name` (Sentry SDKs set it from the host or from an option) or a custom `component` tag. `tag_value` defaults to the service name. Then:
 - doctor checks that events with `tag_key=tag_value` arrived, not just any event in the project;
-- each service gets its own new-issue alert rule, filtered on its tag.
+- each service gets its own new-issue alert rule, filtered on its tag;
+- alert-relay names the service from that tag (or from the project, when only one service uses it), so the alert goes to that service's route.
 
 ```yaml
 providers:

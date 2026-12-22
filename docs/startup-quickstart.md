@@ -24,17 +24,17 @@
 
 Sentry 没有飞书集成，需要 alert-relay 做转换。它必须能被 Sentry 从公网访问到（例如挂在已有的反向代理后面，`https://relay.example.com`）。
 
+`stack.yml` 只写 `providers:`、不写 `presets:` 时就是“只用托管服务”模式：`keel-stack sync` 只生成 alert-relay 需要的文件（第 2 步的 `stack.yml` 就是这样）。
+
 ```bash
 ./install.sh
-keel-stack init --preset minimal        # 生成 stack.yml 与 generated/
-cp .env.example .env                    # 填好第 0 步的飞书 webhook
-docker compose -f generated/docker-compose.yml --env-file .env up -d alert-relay   # 只启动 alert-relay
-# 想连自建免费方案一起跑：keel-stack up
+# 先按第 2 步写好 stack.yml
+keel-stack sync                         # 只生成 alert-relay：generated/docker-compose.yml 里只有它
+cp .env.example .env                    # 填好第 0 步的飞书 webhook 和 ALERT_RELAY_WEBHOOK_TOKEN
+keel-stack up                           # 启动 alert-relay
 ```
 
-> **关于 `ALERT_RELAY_WEBHOOK_TOKEN`（可选）**：设置后，`/webhook/*` 都必须带上这个 token。`keel-stack setup` 会自动把它加到 Sentry 的 webhook 地址里。但目前生成的 Compose 不会把它传给 alert-relay 容器，自建方案里的 Alertmanager / Grafana 也还不会带它。所以：
-> - 只用托管方案时：通过 `extensions.extra_compose_files` 给 alert-relay 加上这个环境变量即可；
-> - 同时跑自建告警时：先不要设置，否则自建告警会被拒绝。
+> **`ALERT_RELAY_WEBHOOK_TOKEN`（建议设置）**：设置后，`/webhook/*` 都必须带上这个 token。生成的 Compose 会把它传给 alert-relay；Sentry 的 webhook 地址会自动带上它；自建方案里的 Alertmanager 和 Grafana 也会带上它。
 
 ## 2. 写声明（约 2 分钟）
 

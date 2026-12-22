@@ -41,6 +41,67 @@ def _hc(test: list[str], interval: str = "30s", timeout: str = "5s", retries: in
     }
 
 
+def _alert_relay_service(n_cfg: dict[str, Any], net_name: str, bind: str, context: str) -> dict[str, Any]:
+    relay_env: dict[str, str] = {
+        "ALERT_RELAY_CONFIG": "/etc/alert-relay/config.json",
+        "ALERT_RELAY_PORT": "9095",
+        "ALERT_WEBHOOK_URL": "${ALERT_WEBHOOK_URL:-}",
+        "ALERT_WEBHOOK_FALLBACK": "${ALERT_WEBHOOK_FALLBACK:-}",
+        "FEISHU_SIGN_SECRET": "${FEISHU_SIGN_SECRET:-}",
+        "PAGERDUTY_ROUTING_KEY": "${PAGERDUTY_ROUTING_KEY:-}",
+        "DEADMAN_HEARTBEAT_URL": "${DEADMAN_HEARTBEAT_URL:-}",
+        # Shared secret for /webhook/* (Sentry sends it as ?token=). Empty = no auth.
+        "ALERT_RELAY_WEBHOOK_TOKEN": "${ALERT_RELAY_WEBHOOK_TOKEN:-}",
+    }
+    for env_name in sorted(set((n_cfg.get("routes") or {}).values())):
+        relay_env[env_name] = f"${{{env_name}:-}}"
+    return _base_service(
+        mem_limit=str(n_cfg["relay_mem_limit"]),
+        network=net_name,
+        healthcheck=_hc(
+            ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9095/healthz', timeout=3)"]
+        ),
+        extra={
+            "build": {
+                "context": context,
+            },
+            "environment": relay_env,
+            "ports": [f"{bind}:{n_cfg['relay_port']}:9095"],
+            "volumes": [
+                "./alert-relay/config.json:/etc/alert-relay/config.json:ro",
+            ],
+        },
+    )
+
+
+# Alertmanager authenticates to alert-relay with ALERT_RELAY_WEBHOOK_TOKEN. Its
+# config file cannot read environment variables, so the token is written to a
+# file inside the container at start (never to generated/) and referenced via
+# http_config.authorization.credentials_file.
+RELAY_TOKEN_FILE = "/tmp/alert-relay-token"
+
+
+def _alertmanager_service(net_name: str) -> dict[str, Any]:
+    start = (
+        f'printf "%s" "$${{ALERT_RELAY_WEBHOOK_TOKEN:-}}" > {RELAY_TOKEN_FILE} && '
+        "exec /bin/alertmanager --config.file=/etc/alertmanager/alertmanager.yml --storage.path=/alertmanager"
+    )
+    return _base_service(
+        mem_limit="128m",
+        network=net_name,
+        healthcheck=_hc(["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9093/-/healthy"]),
+        extra={
+            "image": "prom/alertmanager:v0.27.0",
+            "entrypoint": ["/bin/sh", "-c"],
+            "command": [start],
+            "environment": {"ALERT_RELAY_WEBHOOK_TOKEN": "${ALERT_RELAY_WEBHOOK_TOKEN:-}"},
+            "volumes": [
+                "./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro",
+            ],
+        },
+    )
+
+
 def render_compose_yaml(eff: dict[str, Any], base_dir: pathlib.Path, alert_relay_context: str = "./alert-relay-src") -> str:
     net_cfg = eff["network"]
     bind = str(net_cfg["bind_address"])
@@ -60,6 +121,10 @@ def render_compose_yaml(eff: dict[str, Any], base_dir: pathlib.Path, alert_relay
 
     services: dict[str, Any] = {}
     volumes: dict[str, Any] = {}
+
+    if eff.get("mode") == "hosted":
+        # Hosted-only: every capability is a hosted service; alert-relay turns Sentry alerts into Feishu cards.
+        return _compose_doc(eff, {"alert-relay": _alert_relay_service(n_cfg, net_name, bind, alert_relay_context)}, {}, net_name, ext_net)
 
     # ------------------------------------------------------------------
     # 1. Core Data Bus: OpenTelemetry Collector
@@ -122,21 +187,7 @@ def render_compose_yaml(eff: dict[str, Any], base_dir: pathlib.Path, alert_relay
                 ],
             },
         )
-        services["alertmanager"] = _base_service(
-            mem_limit="128m",
-            network=net_name,
-            healthcheck=_hc(["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9093/-/healthy"]),
-            extra={
-                "image": "prom/alertmanager:v0.27.0",
-                "command": [
-                    "--config.file=/etc/alertmanager/alertmanager.yml",
-                    "--storage.path=/alertmanager",
-                ],
-                "volumes": [
-                    "./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro",
-                ],
-            },
-        )
+        services["alertmanager"] = _alertmanager_service(net_name)
         services["vmalert"] = _base_service(
             mem_limit=str(m_cfg["vmalert_mem_limit"]),
             network=net_name,
@@ -181,21 +232,7 @@ def render_compose_yaml(eff: dict[str, Any], base_dir: pathlib.Path, alert_relay
                 ],
             },
         )
-        services["alertmanager"] = _base_service(
-            mem_limit="128m",
-            network=net_name,
-            healthcheck=_hc(["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9093/-/healthy"]),
-            extra={
-                "image": "prom/alertmanager:v0.27.0",
-                "command": [
-                    "--config.file=/etc/alertmanager/alertmanager.yml",
-                    "--storage.path=/alertmanager",
-                ],
-                "volumes": [
-                    "./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro",
-                ],
-            },
-        )
+        services["alertmanager"] = _alertmanager_service(net_name)
 
     # ------------------------------------------------------------------
     # 3. Slot 2: Traces (Tempo OR Jaeger; cloud/none skip local container)
@@ -375,35 +412,7 @@ def render_compose_yaml(eff: dict[str, Any], base_dir: pathlib.Path, alert_relay
     # 7. Slot 6: Alert Relay (Feishu / Slack / PagerDuty / Webhook + Dead-Man's-Switch)
     # ------------------------------------------------------------------
     if n_cfg["provider"] != "alertmanager":
-        relay_env: dict[str, str] = {
-            "ALERT_RELAY_CONFIG": "/etc/alert-relay/config.json",
-            "ALERT_RELAY_PORT": "9095",
-            "ALERT_WEBHOOK_URL": "${ALERT_WEBHOOK_URL:-}",
-            "ALERT_WEBHOOK_FALLBACK": "${ALERT_WEBHOOK_FALLBACK:-}",
-            "FEISHU_SIGN_SECRET": "${FEISHU_SIGN_SECRET:-}",
-            "PAGERDUTY_ROUTING_KEY": "${PAGERDUTY_ROUTING_KEY:-}",
-            "DEADMAN_HEARTBEAT_URL": "${DEADMAN_HEARTBEAT_URL:-}",
-        }
-        for env_name in sorted(set((n_cfg.get("routes") or {}).values())):
-            relay_env[env_name] = f"${{{env_name}:-}}"
-
-        services["alert-relay"] = _base_service(
-            mem_limit=str(n_cfg["relay_mem_limit"]),
-            network=net_name,
-            healthcheck=_hc(
-                ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9095/healthz', timeout=3)"]
-            ),
-            extra={
-                "build": {
-                    "context": alert_relay_context,
-                },
-                "environment": relay_env,
-                "ports": [f"{bind}:{n_cfg['relay_port']}:9095"],
-                "volumes": [
-                    "./alert-relay/config.json:/etc/alert-relay/config.json:ro",
-                ],
-            },
-        )
+        services["alert-relay"] = _alert_relay_service(n_cfg, net_name, bind, alert_relay_context)
 
     # ------------------------------------------------------------------
     # 8. Presentation Bus: Grafana (100% GitOps Provisioned)
@@ -423,6 +432,8 @@ def render_compose_yaml(eff: dict[str, Any], base_dir: pathlib.Path, alert_relay
                     "GF_ANALYTICS_REPORTING_ENABLED": "false",
                     "GF_ANALYTICS_CHECK_FOR_UPDATES": "false",
                     "GF_SERVER_ROOT_URL": str(net_cfg["public_grafana_url"]),
+                    # Interpolated into the alert-relay contact point (provisioning/alerting).
+                    "ALERT_RELAY_WEBHOOK_TOKEN": "${ALERT_RELAY_WEBHOOK_TOKEN:-}",
                 },
                 "ports": [f"{bind}:{graf_cfg['port']}:3000"],
                 "volumes": [
@@ -514,6 +525,10 @@ def render_compose_yaml(eff: dict[str, Any], base_dir: pathlib.Path, alert_relay
             },
         )
 
+    return _compose_doc(eff, services, volumes, net_name, ext_net)
+
+
+def _compose_doc(eff: dict[str, Any], services: dict[str, Any], volumes: dict[str, Any], net_name: str, ext_net: bool) -> str:
     net_spec: dict[str, Any] = {"external": True} if ext_net else {"driver": "bridge"}
 
     doc: dict[str, Any] = {
