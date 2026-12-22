@@ -570,6 +570,16 @@ def validate_semantics(
         prov = eff[slot]["provider"]
         if prov == "otlp-external" and not eff[slot].get("external_endpoint"):
             errors.append(f"config: {slot}.provider=otlp-external requires {slot}.external_endpoint")
+    # aws-amp has no usable default: the remote_write URL embeds the workspace ID.
+    # Warn (never error, even with --strict) so existing configs keep rendering,
+    # but the placeholder no longer ships silently.
+    if eff["metrics"]["provider"] == "aws-amp" and not eff["metrics"].get("external_endpoint"):
+        region = str(eff["metrics"].get("aws_region") or "us-east-1")
+        warnings.append(
+            "config: metrics.provider=aws-amp without metrics.external_endpoint renders a placeholder "
+            f"remote_write URL (workspace ws-REPLACE-ME); metrics will not reach AMP until you set "
+            f"metrics.external_endpoint: https://aps-workspaces.{region}.amazonaws.com/workspaces/<workspace-id>/api/v1/remote_write"
+        )
 
     # 6. Validate Contract A imported alert rules and extension paths
     for src_label, rule_path in collect_imported_rule_files(eff, base_dir):

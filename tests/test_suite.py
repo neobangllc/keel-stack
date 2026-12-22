@@ -289,6 +289,28 @@ def test_multi_provider_rendering_and_compose() -> None:
         and kept_eff["metrics"]["external_endpoint"] == "https://otlp.example.com/v1/metrics",
     )
 
+    # aws-amp without external_endpoint: warn (never error, even strict) + region-aware placeholder
+    amp_raw = {"version": 1, "presets": ["cloud-hybrid"], "metrics": {"provider": "aws-amp", "aws_region": "eu-west-1"}}
+    amp_eff = resolve_config(amp_raw)
+    amp_errs, amp_warns = validate_semantics(amp_eff, REPO_ROOT, strict=True)
+    check(
+        "aws-amp without external_endpoint warns (not an error, even with strict)",
+        not any("aws-amp" in e for e in amp_errs) and any("aws-amp" in w and "eu-west-1" in w for w in amp_warns),
+        f"errors={amp_errs} warnings={amp_warns}",
+    )
+    amp_otel = yaml.safe_load(render_all(amp_eff, REPO_ROOT)[0]["otel/otel-collector.yaml"])
+    check(
+        "aws-amp placeholder endpoint uses aws_region and an obvious ws-REPLACE-ME workspace",
+        amp_otel["exporters"]["prometheusremotewrite/aws_amp"]["endpoint"]
+        == "https://aps-workspaces.eu-west-1.amazonaws.com/workspaces/ws-REPLACE-ME/api/v1/remote_write",
+    )
+    amp_set = resolve_config({**amp_raw, "metrics": {**amp_raw["metrics"], "external_endpoint": "https://aps-workspaces.eu-west-1.amazonaws.com/workspaces/ws-1/api/v1/remote_write"}})
+    check("aws-amp with external_endpoint has no warning", not any("aws-amp" in w for w in validate_semantics(amp_set, REPO_ROOT)[1]))
+    with tempfile.TemporaryDirectory(prefix="keel-stack-amp-") as amp_td:
+        (pathlib.Path(amp_td) / "stack.yml").write_text(yaml.safe_dump(amp_raw), encoding="utf-8")
+        amp_sync = run_cli(["sync"], pathlib.Path(amp_td))
+        check("keel-stack sync surfaces the aws-amp warning and still succeeds", amp_sync.returncode == 0 and "aws-amp" in amp_sync.stderr, amp_sync.stderr)
+
     # Verify PII scrub covers all 12 sensitive keys
     full_eff = resolve_config({"version": 1, "presets": ["full-oss"]})
     full_files, _ = render_all(full_eff, REPO_ROOT)
