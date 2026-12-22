@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=../.keel-stack/schema.json
+version: 1
+name: saas-cloud-hybrid
+presets:
+  - cloud-hybrid
+
+# Local OTel Collector still enforces memory_limiter, cardinality guard, PII scrubbing,
+# and tail sampling before forwarding to external cloud / SaaS backends.
+metrics:
+  provider: grafana-cloud
+  external_endpoint: https://otlp-gateway-prod-us-central-0.grafana.net/otlp
+traces:
+  provider: honeycomb
+  external_endpoint: api.honeycomb.io:443
+logs:
+  provider: aliyun-sls
+  external_endpoint: cn-hangzhou.log.aliyuncs.com
+  aliyun_project: prod-saas
+  aliyun_logstore: app-logs
+errors:
+  provider: sentry-saas
+notify:
+  provider: feishu

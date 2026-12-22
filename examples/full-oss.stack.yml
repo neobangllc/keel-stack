@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=../.keel-stack/schema.json
+version: 1
+name: saas-full-oss
+presets:
+  - full-oss
+  - saas-pg-redis
+  - secure-ingress
+
+ingress:
+  provider: caddy
+  domain: obs.example.com
+  tls_email: ops@example.com
+
+services:
+  - name: billing-api
+    health_url: https://billing.example.com/healthz
+    ready_url: https://billing.example.com/readyz
+    alert_route: p0_prod
+    runbook_url: https://docs.example.com/runbooks/billing-api
+    keel_alert_rules: keel-alert-rules.sample.yml
