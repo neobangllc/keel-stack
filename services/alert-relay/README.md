@@ -15,3 +15,4 @@ Lightweight Python 3 standard-library alert router and reliable notification rel
 - Enriches alert cards with clickable 5-minute time-window deep links to **Grafana**, **Loki**, **Tempo**, and **Runbook**
 - Strict Feishu receipt verification (`code == 0` / `StatusCode == 0`), optional HMAC-SHA256 signing (`FEISHU_SIGN_SECRET`), exponential backoff retries, and `ALERT_WEBHOOK_FALLBACK` failover
 - Optional outbound Dead-Man's-Switch heartbeat pings (`DEADMAN_HEARTBEAT_URL`)
+- Request bodies are capped at `ALERT_RELAY_MAX_BODY_BYTES` (default 1 MiB, returns `413` when exceeded). A malformed `Content-Length`, a non-UTF-8 body or invalid JSON returns `400`.

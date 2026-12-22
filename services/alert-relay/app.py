@@ -29,6 +29,8 @@ START_TIME = time.time()
 METRICS_LOCK = threading.Lock()
 DELIVERY_COUNTS: dict[tuple[str, str, str], int] = {}
 DEADMAN_COUNTS: dict[str, int] = {"ok": 0, "failed": 0}
+# Alertmanager/Grafana batches are a few KB; cap bodies so a bad client can't exhaust memory.
+MAX_BODY_BYTES = int(os.environ.get("ALERT_RELAY_MAX_BODY_BYTES", str(1024 * 1024)))
 
 DEFAULT_ROUTES = {
     "p0_prod": "ALERT_WEBHOOK_P0_PROD",
@@ -598,11 +600,20 @@ def make_handler(cfg: dict[str, Any]) -> type[http.server.BaseHTTPRequestHandler
                 self._send_json(404, {"error": "not found"})
                 return
             source = "alertmanager" if path.endswith("alertmanager") else "grafana"
-            length = int(self.headers.get("Content-Length", "0") or "0")
+            try:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+            except ValueError:
+                length = -1
+            if length < 0:
+                self._send_json(400, {"error": "invalid Content-Length"})
+                return
+            if length > MAX_BODY_BYTES:
+                self._send_json(413, {"error": f"payload exceeds {MAX_BODY_BYTES} bytes"})
+                return
             raw = self.rfile.read(length) if length > 0 else b"{}"
             try:
                 payload = json.loads(raw.decode("utf-8"))
-            except json.JSONDecodeError as exc:
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 self._send_json(400, {"error": f"invalid JSON: {exc}"})
                 return
 
