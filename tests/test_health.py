@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Tests for the service health contract (keel_stack/health)."""
+from __future__ import annotations
+
+import json
+import pathlib
+import sys
+import tempfile
+from typing import Any
+
+import yaml
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from keel_stack.config import resolve_config, validate_against_schema, validate_semantics  # noqa: E402
+from keel_stack.health.model import (  # noqa: E402
+    TIER_DEFAULTS,
+    load_service_health,
+    validate_health_document,
+)
+from keel_stack.renderers import render_all  # noqa: E402
+
+PASSED = 0
+FAILED = 0
+
+
+def check(name: str, cond: bool, detail: str = "") -> None:
+    global PASSED, FAILED
+    if cond:
+        PASSED += 1
+        print(f"  [PASS] {name}")
+    else:
+        FAILED += 1
+        print(f"  [FAIL] {name}" + (f" :: {detail}" if detail else ""), file=sys.stderr)
+
+
+def stack(services: list[dict[str, Any]], presets: list[str] | None = None) -> dict[str, Any]:
+    return {"version": 1, "presets": presets or ["minimal"], "services": services}
+
+
+def resolve(raw: dict[str, Any], base: pathlib.Path = REPO_ROOT) -> tuple[list[dict[str, Any]], list[str]]:
+    return load_service_health(resolve_config(raw), base)
+
+
+def test_contract_model() -> None:
+    print("\n[health 1] Health contract: schema, defaults, precedence")
+    example = yaml.safe_load((REPO_ROOT / "examples" / "health" / "billing-api.health.yml").read_text(encoding="utf-8"))
+    check("example health.yml validates against health.schema.json", validate_health_document(example) == [])
+
+    bad = {"version": 1, "service": {"name": "x", "tier": "gold", "slo": {"objectives": {"errors": {"target": 99.9}}}}}
+    errs = validate_health_document(bad)
+    check("schema rejects unknown tier and percent-style target", any("tier" in e for e in errs) and any("target" in e for e in errs), str(errs))
+
+    ex_raw = yaml.safe_load((REPO_ROOT / "examples" / "service-health.stack.yml").read_text(encoding="utf-8"))
+    check("examples/service-health.stack.yml passes stack schema", validate_against_schema(ex_raw) == [])
+    svcs, errs = resolve(ex_raw, REPO_ROOT / "examples")
+    by = {s["name"]: s for s in svcs}
+    check("only managed services are resolved (legacy-admin skipped)", errs == [] and sorted(by) == ["billing-api", "checkout-api", "marketing-site"], f"{errs} {sorted(by)}")
+
+    b = by["billing-api"]
+    check(
+        "health_file: critical tier defaults + file override (latency 0.25s) + OTel identity",
+        b["slo"]["objectives"]["availability"]["target"] == 0.999
+        and b["slo"]["objectives"]["latency"] == {"target": 0.99, "op": "lte", "value": 0.25}
+        and b["namespace"] == "payments"
+        and b["source"] == "health_file:health/billing-api.health.yml",
+        json.dumps(b["slo"]),
+    )
+    check(
+        "dependency defaults: target from tier, explicit target kept, probe optional",
+        b["dependencies"][0]["target"] == TIER_DEFAULTS["critical"]["dependency"]["target"]
+        and b["dependencies"][1]["target"] == 0.99
+        and b["dependencies"][1]["probe"] == "",
+    )
+    check("heartbeat max_age parsed to seconds", b["heartbeats"][0]["max_age_seconds"] == 26 * 3600)
+    check("default time window is 30d rolling (OpenSLO timeWindow)", b["slo"]["timeWindow"] == {"duration": "30d", "isRolling": True})
+    c = by["checkout-api"]
+    check(
+        "inline declaration: standard defaults + errors override + default level L1",
+        c["slo"]["objectives"]["errors"]["target"] == 0.998
+        and c["slo"]["objectives"]["availability"]["target"] == 0.995
+        and c["slo"]["objectives"]["latency"]["value"] == 1.0
+        and c["level"] == "L1",
+    )
+
+    with tempfile.TemporaryDirectory() as td:
+        tdir = pathlib.Path(td)
+        (tdir / "svc.health.yml").write_text(
+            yaml.safe_dump({"version": 1, "service": {"name": "api", "tier": "critical", "owner": "from-file"}}),
+            encoding="utf-8",
+        )
+        raw = stack(
+            [
+                {
+                    "name": "api",
+                    "health_file": "svc.health.yml",
+                    "tier": "best-effort",
+                    "owner": "from-stack",
+                    "runbook_url": "https://docs.example.com/rb",
+                    "health_url": "https://api.example.com/healthz",
+                }
+            ]
+        )
+        svcs, errs = resolve(raw, tdir)
+        s = svcs[0] if svcs else {}
+        check(
+            "precedence: health.yml wins; stack.yml fills gaps; legacy fields map onto the contract",
+            not errs and s["tier"] == "critical" and s["owner"] == "from-file"
+            and s["runbook"] == "https://docs.example.com/rb"
+            and s["probes"] == {"liveness": "https://api.example.com/healthz"},
+            f"{errs} {s}",
+        )
+        raw_mismatch = stack([{"name": "other", "health_file": "svc.health.yml"}])
+        _, errs = resolve(raw_mismatch, tdir)
+        check("health.yml service.name must match stack.yml name", any("does not match" in e for e in errs), str(errs))
+        _, errs = resolve(stack([{"name": "api", "health_file": "missing.yml"}]), tdir)
+        check("missing health_file is an error", any("file not found" in e for e in errs), str(errs))
+        sem_errs, _ = validate_semantics(resolve_config(stack([{"name": "api", "health_file": "missing.yml"}])), tdir)
+        check("validate_semantics surfaces health errors (sync/check fail)", any("health:" in e for e in sem_errs), str(sem_errs))
+
+    _, errs = resolve(stack([{"name": "p", "tier": "standard", "level": "L0"}]))
+    check("L0 without any probe is rejected", any("L0 needs at least one probe" in e for e in errs), str(errs))
+    _, errs = resolve(stack([{"name": "w", "tier": "standard", "slo": {"timeWindow": {"duration": "1d"}}}]))
+    check("time window shorter than the 3d burn-rate lookback is rejected", any("at least 3d" in e for e in errs), str(errs))
+    _, errs = resolve(
+        stack([{"name": "d", "tier": "standard", "dependencies": [{"name": "db"}, {"name": "db"}]}])
+    )
+    check("duplicate dependency names rejected", any("dependency names must be unique" in e for e in errs), str(errs))
+
+    legacy = stack([{"name": "legacy", "health_url": "https://x.example.com/healthz", "slo": {"p95_ms": 300}}])
+    check("legacy slo.p95_ms still passes the stack schema", validate_against_schema(legacy) == [])
+    check("unmanaged legacy service renders no health catalog", "health/catalog.json" not in render_all(resolve_config(legacy), REPO_ROOT)[0])
+
+    # stack.yml services[] must accept exactly the health.yml contract fields
+    hs = json.loads((REPO_ROOT / ".keel-stack" / "health.schema.json").read_text(encoding="utf-8"))
+    ss = json.loads((REPO_ROOT / ".keel-stack" / "schema.json").read_text(encoding="utf-8"))
+    contract = hs["properties"]["service"]["properties"]
+    inline = ss["properties"]["services"]["items"]["properties"]
+    mismatched = [
+        k for k, v in contract.items()
+        if k not in ("name", "slo", "alert_route") and inline.get(k) != v
+    ] + [k for k, v in contract["slo"]["properties"].items() if inline["slo"]["properties"].get(k) != v]
+    check("stack.yml services[] schema mirrors health.schema.json contract fields", not mismatched, str(mismatched))
+
+
+def test_catalog_render() -> None:
+    print("\n[health 2] Rendered health catalog")
+    raw = yaml.safe_load((REPO_ROOT / "examples" / "service-health.stack.yml").read_text(encoding="utf-8"))
+    files, _ = render_all(resolve_config(raw), REPO_ROOT / "examples")
+    cat = json.loads(files.get("health/catalog.json", "{}"))
+    check(
+        "generated/health/catalog.json lists the 3 managed services with resolved SLOs",
+        [s["name"] for s in cat.get("services", [])] == ["billing-api", "marketing-site", "checkout-api"]
+        and cat["services"][0]["slo"]["budgetingMethod"] == "Occurrences",
+    )
+
+
+def main() -> int:
+    test_contract_model()
+    test_catalog_render()
+    print(f"\nHealth summary: {PASSED}/{PASSED + FAILED} checks passed, {FAILED} failed.")
+    return 1 if FAILED else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -92,4 +92,5 @@ SaaS Apps ──OTLP──► [Caddy TLS+Auth] ──► OTel Collector (memory_
 - [15-Minute SaaS Onboarding](docs/saas-onboarding.md)
 - [Integrating with `keel` (Contracts A / B / C)](docs/keel-integration.md)
 - [Operations, Backup & Runbooks](docs/operations.md)
+- [Service Health Contract (`health.yml`)](docs/health-contract.md)
 - [Examples](examples/full-oss.stack.yml) · [Changelog](CHANGELOG.md) · [License](LICENSE)

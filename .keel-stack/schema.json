@@ -424,13 +424,149 @@
     },
     "services": {
       "type": "array",
-      "description": "Onboarded SaaS services monitored by keel-stack (supports keel Contract A rule import).",
+      "description": "Services monitored by keel-stack. Setting `tier` or `health_file` opts a service into the health contract (docs/health-contract.md). Legacy fields (health_url, ready_url, runbook_url, slo.p95_ms/error_rate/window/for, keel_alert_rules) keep working.",
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": ["name"],
         "properties": {
-          "name": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1, "description": "OpenTelemetry service.name (mapped to the `service` label)." },
+          "namespace": {
+            "type": "string",
+            "description": "OpenTelemetry resource attribute service.namespace (optional, informational in v1)."
+          },
+          "tier": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "standard",
+              "best-effort"
+            ],
+            "default": "standard",
+            "description": "Criticality. Drives default objectives and alert levels."
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "L0",
+              "L1",
+              "L2",
+              "L3"
+            ],
+            "default": "L1",
+            "description": "Target onboarding level. L0 probes only; L1 + request telemetry; L2 + dependencies and heartbeats; L3 + context (traces, logs, deploy markers). Signals required by this level count toward health state and conformance."
+          },
+          "owner": {
+            "type": "string",
+            "description": "Owning team (informational, used in alert text)."
+          },
+          "runbook": {
+            "type": "string",
+            "pattern": "^https?://",
+            "description": "Runbook URL attached to alerts."
+          },
+          "probes": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Synthetic probes run from outside the service.",
+            "properties": {
+              "liveness": {
+                "type": "string",
+                "pattern": "^https?://",
+                "description": "GET returns 2xx while the process is alive (e.g. /healthz)."
+              },
+              "readiness": {
+                "type": "string",
+                "pattern": "^https?://",
+                "description": "GET returns 2xx while the service can serve traffic (e.g. /readyz). Preferred for the availability SLI."
+              }
+            }
+          },
+          "dependencies": {
+            "type": "array",
+            "description": "Things this service needs, measured from this service's side (client telemetry), with an optional independent probe.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Value of the `dependency` label on keel_dependency_requests_total."
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "database",
+                    "cache",
+                    "queue",
+                    "external-api",
+                    "service"
+                  ],
+                  "default": "service"
+                },
+                "critical": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "target": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "exclusiveMaximum": 1,
+                  "description": "OpenSLO objectives[].target: fraction of good events in the time window, e.g. 0.999."
+                },
+                "probe": {
+                  "type": "string",
+                  "pattern": "^(https?|tcp)://",
+                  "description": "Optional independent probe (http(s):// or tcp://host:port)."
+                }
+              }
+            }
+          },
+          "heartbeats": {
+            "type": "array",
+            "description": "Scheduled or background work that must keep completing.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "max_age"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Value of the `job_name` label on keel_cron_last_success_timestamp_seconds."
+                },
+                "max_age": {
+                  "type": "string",
+                  "pattern": "^[0-9]+(s|m|h|d|w)$",
+                  "description": "Maximum time since the last success."
+                }
+              }
+            }
+          },
+          "context": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Diagnostic context the service emits (L3). Never used to compute health state.",
+            "properties": {
+              "traces": {
+                "type": "boolean"
+              },
+              "logs": {
+                "type": "boolean"
+              },
+              "deploy_markers": {
+                "type": "boolean"
+              }
+            }
+          },
+          "health_file": { "type": "string", "description": "Path (relative to stack.yml) to the service's health.yml. Its fields take precedence over inline fields." },
           "health_url": { "type": "string", "pattern": "^https?://" },
           "ready_url": { "type": "string", "pattern": "^https?://" },
           "metrics_scrape_target": { "type": "string" },
@@ -448,7 +584,86 @@
               "p95_ms": { "type": "number", "exclusiveMinimum": 0, "default": 500 },
               "error_rate": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.01 },
               "window": { "type": "string", "pattern": "^[0-9]+(s|m|h|d)$", "default": "5m" },
-              "for": { "type": "string", "pattern": "^[0-9]+(s|m|h|d)$", "default": "5m" }
+              "for": { "type": "string", "pattern": "^[0-9]+(s|m|h|d)$", "default": "5m" },
+              "timeWindow": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "OpenSLO timeWindow. Default {duration: 30d, isRolling: true}.",
+                "properties": {
+                  "duration": {
+                    "type": "string",
+                    "pattern": "^[0-9]+(d|w)$"
+                  },
+                  "isRolling": {
+                    "type": "boolean",
+                    "default": true
+                  }
+                }
+              },
+              "budgetingMethod": {
+                "type": "string",
+                "enum": [
+                  "Occurrences"
+                ],
+                "default": "Occurrences",
+                "description": "OpenSLO budgetingMethod. Only Occurrences is supported in v1."
+              },
+              "objectives": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "availability": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "target": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "exclusiveMaximum": 1,
+                        "description": "OpenSLO objectives[].target: fraction of good events in the time window, e.g. 0.999."
+                      }
+                    },
+                    "description": "Share of successful probes (readiness, else liveness)."
+                  },
+                  "errors": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "target": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "exclusiveMaximum": 1,
+                        "description": "OpenSLO objectives[].target: fraction of good events in the time window, e.g. 0.999."
+                      }
+                    },
+                    "description": "Share of requests that are not server errors (HTTP 5xx)."
+                  },
+                  "latency": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "Share of requests with duration <= value seconds. value must be a histogram bucket boundary of http.server.request.duration.",
+                    "properties": {
+                      "target": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "exclusiveMaximum": 1,
+                        "description": "OpenSLO objectives[].target: fraction of good events in the time window, e.g. 0.999."
+                      },
+                      "op": {
+                        "type": "string",
+                        "enum": [
+                          "lte"
+                        ]
+                      },
+                      "value": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "description": "Threshold in seconds."
+                      }
+                    }
+                  }
+                }
+              }
             }
           }
         }
