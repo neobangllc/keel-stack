@@ -4,6 +4,15 @@ All notable changes to `keel-stack` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **`kind: api | worker | cron`** in the health contract. An api's L0 is uptime checks of its probes. A worker or cron job has no HTTP port, so its L0 is its heartbeats, and it must declare at least one.
+- **Alert routes by tier.** By default, critical services alert on `p0_prod`, and standard and best-effort services on `p1_ops`. Override with `providers.notify.tier_routes` in `stack.yml`, or per service with `providers.notify.route` / `alert_route`.
+- **Shared Sentry projects told apart by a tag.** Set `providers.errors.tag_key` (for example `server_name`); `tag_value` defaults to the service name. doctor checks for events with that tag, and setup creates one new-issue rule per service, filtered on it.
+
+### Changed
+- Services without an explicit route used to alert on `p0_prod`. Standard and best-effort services now use `p1_ops` (`ALERT_WEBHOOK_P1_OPS`, falling back to `ALERT_WEBHOOK_URL`). Set `providers.notify.route: p0_prod` in `stack.yml` to keep the old behaviour.
+- doctor's hints: the Sentry token hint lists `team:read` (needed to create projects) and mentions `providers.errors.organization` as an alternative to `SENTRY_ORG`. Columns stay aligned with Chinese text.
+
 ### Fixed
 - `keel-stack verify` without `--yes` now prints the plan even when credentials are missing. Missing prerequisites are marked ⛔ ("set this before `--yes`") instead of failing, and the dry-run exits 0. With `--yes` they still fail. `uptime` is skipped for services without probes.
 - `keel-stack setup sentry-feishu` reports missing credentials and a missing `relay_url` together, and a dry-run still shows the planned steps. Services that share one Sentry project are wired once instead of once per service.

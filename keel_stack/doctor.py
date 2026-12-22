@@ -17,10 +17,11 @@ from __future__ import annotations
 import datetime
 import json
 import pathlib
+import unicodedata
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from .health.model import CAPABILITIES, LEVELS, capabilities_for_level, load_service_health
+from .health.model import CAPABILITIES, LEVELS, load_service_health, required_capabilities, sentry_tag
 from .vendors import betterstack, feishu, sentry
 from .vendors.http import VendorError
 
@@ -32,6 +33,8 @@ STATUS_LABEL = {
     "unverified": "⚪ 未核实",
     "n/a": "➖ 不适用",
 }
+SENTRY_TOKEN_HINT = "SENTRY_AUTH_TOKEN=<Sentry → Settings → Auth Tokens（权限 project:read, project:write, org:read；要自动建项目再加 team:read）>"
+SENTRY_ORG_HINT = "SENTRY_ORG=<组织 slug>（也可以写在 stack.yml 的 providers.errors.organization）"
 CAP_LABEL = {
     "uptime": "拨测 uptime",
     "notify": "告警通知 notify",
@@ -100,14 +103,14 @@ def _no_creds(res: CapResult, what: str, env_hint: list[str], offline: bool) -> 
 
 def _check_uptime(svc: dict[str, Any], eff: dict[str, Any], res: CapResult, clients: Clients) -> CapResult:
     probes = svc["probes"]
+    if not probes and svc["kind"] != "api":
+        res.status, res.summary = "n/a", f"kind {svc['kind']}：没有 HTTP 端口，用心跳判断是否活着"
+        return res
     if not probes:
         res.summary = "没有声明探针地址"
         res.next_steps.append("在 health.yml 的 probes.readiness（或 liveness）写上 /healthz 地址")
         if svc["heartbeats"]:
-            res.next_steps.append(
-                "没有 HTTP 端口的后台程序：目前心跳不能代替拨测。可以把一个能反映它是否在干活的公开状态接口"
-                "（例如另一个服务提供的任务健康检查）写成 probes.readiness"
-            )
+            res.next_steps.append("如果这是没有 HTTP 端口的后台程序：在 health.yml 写 kind: worker（或 cron），改用心跳判断是否活着")
         return res
     if res.provider == "keel-stack":
         ok = (eff.get("probes") or {}).get("provider") == "blackbox"
@@ -170,8 +173,9 @@ def _check_errors(svc: dict[str, Any], eff: dict[str, Any], res: CapResult, clie
     slug = str(prov_cfg.get("project") or svc["name"])
     client = clients.sentry(str(prov_cfg.get("organization") or ""))
     if client is None:
-        return _no_creds(res, "SENTRY_AUTH_TOKEN / SENTRY_ORG", ["SENTRY_AUTH_TOKEN=<Sentry → Settings → Auth Tokens（project:read, project:write, org:read）>", "SENTRY_ORG=<组织 slug>"], clients.offline)
+        return _no_creds(res, "SENTRY_AUTH_TOKEN / SENTRY_ORG", [SENTRY_TOKEN_HINT, SENTRY_ORG_HINT], clients.offline)
     res.verified = True
+    tag = sentry_tag(svc)
     proj = client.project(slug)
     if not proj:
         res.summary = f"Sentry 项目 {client.org}/{slug} 不存在"
@@ -180,12 +184,16 @@ def _check_errors(svc: dict[str, Any], eff: dict[str, Any], res: CapResult, clie
     res.checks.append(Check("项目存在", True, f"{client.org}/{slug}"))
     keys_ok = any(k.get("isActive", True) for k in client.keys(slug))
     res.checks.append(Check("有可用的 DSN", keys_ok, "" if keys_ok else "项目没有启用的 Client Key"))
-    received = bool(proj.get("firstEvent"))
-    res.checks.append(Check("应用已上报过错误", received, "" if received else "还没收到过任何事件"))
+    if tag:
+        received = tag[1] in client.tag_values(slug, tag[0])
+        res.checks.append(Check(f"应用已上报过错误（tag {tag[0]}={tag[1]}）", received, "" if received else f"项目里还没有带 {tag[0]}={tag[1]} 的事件"))
+    else:
+        received = bool(proj.get("firstEvent"))
+        res.checks.append(Check("应用已上报过错误", received, "" if received else "还没收到过任何事件"))
     relay = str(notify_cfg.get("relay_url") or "")
-    plugin_ok, rule_ok, urls = sentry.alert_path_status(client, slug, relay)
+    plugin_ok, rule_ok, urls = sentry.alert_path_status(client, slug, relay, tag)
     res.checks.append(Check("Webhook 指向 alert-relay", plugin_ok, urls if relay else "未设置 providers.notify.relay_url"))
-    res.checks.append(Check("新 issue 告警规则（发往 webhook）", rule_ok, ""))
+    res.checks.append(Check("新 issue 告警规则（发往 webhook）" + (f"，只看 {tag[0]}={tag[1]}" if tag else ""), rule_ok, ""))
     problems = [c for c in res.checks if c.ok is False]
     if not problems:
         res.status, res.summary = "ok", "Sentry 项目、DSN、告警规则 → 飞书全部就绪"
@@ -200,7 +208,10 @@ def _check_errors(svc: dict[str, Any], eff: dict[str, Any], res: CapResult, clie
     if not keys_ok:
         res.next_steps.append(f"在 Sentry 项目 {slug} → Client Keys 里启用一个 DSN")
     if not received:
-        res.next_steps.append("在应用里设置 SENTRY_DSN（starters/ 已内置 Sentry SDK），部署后再跑 doctor")
+        if tag:
+            res.next_steps.append(f"在应用里设置 SENTRY_DSN，并让每个事件带上 tag {tag[0]}={tag[1]}（例如 Sentry SDK 的 server_name 或 initial scope tags），部署后再跑 doctor")
+        else:
+            res.next_steps.append("在应用里设置 SENTRY_DSN（starters/ 已内置 Sentry SDK），部署后再跑 doctor")
     return res
 
 
@@ -241,7 +252,7 @@ def _check_deploy_markers(svc: dict[str, Any], eff: dict[str, Any], res: CapResu
     slug = str(errors_cfg.get("project") or svc["name"])
     client = clients.sentry(str(errors_cfg.get("organization") or ""))
     if client is None:
-        return _no_creds(res, "SENTRY_AUTH_TOKEN / SENTRY_ORG", ["SENTRY_AUTH_TOKEN=...", "SENTRY_ORG=..."], clients.offline)
+        return _no_creds(res, "SENTRY_AUTH_TOKEN / SENTRY_ORG", [SENTRY_TOKEN_HINT, SENTRY_ORG_HINT], clients.offline)
     res.verified = True
     proj = client.project(slug)
     if not proj:
@@ -256,10 +267,10 @@ def _check_deploy_markers(svc: dict[str, Any], eff: dict[str, Any], res: CapResu
     return res
 
 
-def _achieved_level(results: dict[str, CapResult], counts: tuple[str, ...] = ("ok", "n/a")) -> str | None:
+def _achieved_level(svc: dict[str, Any], results: dict[str, CapResult], counts: tuple[str, ...] = ("ok", "n/a")) -> str | None:
     reached = None
     for lv in LEVELS:
-        if all(results[c].status in counts for c in capabilities_for_level(lv)):
+        if all(results[c].status in counts for c in required_capabilities(svc, lv)):
             reached = lv
         else:
             break
@@ -276,7 +287,7 @@ def diagnose(eff: dict[str, Any], base_dir: pathlib.Path, only: str | None = Non
     for svc in services:
         if only and svc["name"] != only:
             continue
-        required = set(capabilities_for_level(svc["level"]))
+        required = set(required_capabilities(svc))
         results: dict[str, CapResult] = {}
         provs = svc["providers"]
         for capname in CAPABILITIES:
@@ -310,10 +321,11 @@ def diagnose(eff: dict[str, Any], base_dir: pathlib.Path, only: str | None = Non
                 "name": svc["name"],
                 "tier": svc["tier"],
                 "target_level": svc["level"],
-                "achieved_level": _achieved_level(results),
+                "kind": svc["kind"],
+                "achieved_level": _achieved_level(svc, results),
                 # Highest level reachable if every unverified capability turns out connected:
                 # tells "blocked only by missing credentials" apart from "really not connected".
-                "level_if_verified": _achieved_level(results, ("ok", "n/a", "unverified")),
+                "level_if_verified": _achieved_level(svc, results, ("ok", "n/a", "unverified")),
                 "capabilities": [asdict(r) for r in results.values()],
             }
         )
@@ -327,6 +339,15 @@ def diagnose(eff: dict[str, Any], base_dir: pathlib.Path, only: str | None = Non
     }
 
 
+def _width(text: str) -> int:
+    """Terminal columns: CJK and emoji take two."""
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 0 if unicodedata.combining(ch) else 1 for ch in text)
+
+
+def _pad(text: str, width: int) -> str:
+    return text + " " * max(1, width - _width(text))
+
+
 def render_text(report: dict[str, Any]) -> str:
     env_steps: dict[str, str] = {}
     lines = [f"keel-stack 体检报告（stack: {report['stack']}）" + ("  [离线：只看声明]" if report["offline"] else ""), ""]
@@ -337,11 +358,11 @@ def render_text(report: dict[str, Any]) -> str:
         ceiling = s.get("level_if_verified")
         if ceiling and ceiling != s["achieved_level"]:
             reached += f"（有未核实项：补齐凭据后最高可能 {ceiling}）"
-        lines.append(f"━━ {s['name']}  [{s['tier']}]  目标 {s['target_level']} · 当前 {reached}")
+        lines.append(f"━━ {s['name']}  [{s['tier']} · {s['kind']}]  目标 {s['target_level']} · 当前 {reached}")
         for c in s["capabilities"]:
             req = "" if c["required"] else "（目标等级不要求）"
             prov = c["provider"] or "未声明"
-            lines.append(f"  {STATUS_LABEL[c['status']]:<8} {CAP_LABEL[c['capability']]:<22} {prov:<12} {c['summary']}{req}")
+            lines.append(f"  {_pad(STATUS_LABEL[c['status']], 12)} {_pad(CAP_LABEL[c['capability']], 26)} {_pad(prov, 12)} {c['summary']}{req}")
             for chk in c["checks"]:
                 mark = "✔" if chk["ok"] else ("✘" if chk["ok"] is False else "…")
                 lines.append(f"       {mark} {chk['name']}" + (f"：{chk['detail']}" if chk["detail"] else ""))

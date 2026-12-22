@@ -26,6 +26,7 @@ class MockState:
         self.sentry_releases: dict[str, list[dict[str, Any]]] = {}
         self.sentry_events: dict[str, dict[str, Any]] = {}  # event_id -> event
         self.sentry_teams: set[str] = {"backend"}
+        self.sentry_tag_values: dict[tuple[str, str], list[str]] = {}  # (project, tag key) -> values seen
         self.monitors: list[dict[str, Any]] = []
         self.heartbeats: list[dict[str, Any]] = []
         self.incidents: dict[str, dict[str, Any]] = {}
@@ -167,6 +168,8 @@ def start(state: MockState) -> tuple[http.server.ThreadingHTTPServer, str]:
                             plug["config"] = [{"name": "urls", "value": body.get("urls", "")}]
                             return self._send(200, plug)
                         return self._send(200, plug)
+                    if rest[0] == "tags" and len(rest) == 3 and rest[2] == "values":
+                        return self._send(200, [{"key": rest[1], "value": v, "count": 1} for v in state.sentry_tag_values.get((slug, rest[1]), [])])
                     if rest[0] == "events" and len(rest) == 2:
                         ev = state.sentry_events.get(rest[1])
                         return self._send(200, ev) if ev else self._send(404, {"detail": "not found"})

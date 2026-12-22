@@ -463,7 +463,16 @@
                 },
                 "team": {
                   "type": "string",
-                  "description": "Sentry team slug, used when `keel-stack setup` creates the project (default: env SENTRY_TEAM)."
+                  "description": "Sentry team slug, used when keel-stack creates the project (default: env SENTRY_TEAM)."
+                },
+                "tag_key": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_.:-]+$",
+                  "description": "Sentry tag that tells services sharing one project apart (for example component or server_name). When set, keel-stack checks that events with tag_key=tag_value arrived and gives each service its own alert rule filtered on that tag."
+                },
+                "tag_value": {
+                  "type": "string",
+                  "description": "Value of tag_key for this service (default: the service name)."
                 }
               }
             }
@@ -537,6 +546,25 @@
                   "type": "string",
                   "pattern": "^https?://",
                   "description": "Public base URL of keel-stack alert-relay. Hosted services (Sentry) send alerts to <relay_url>/webhook/sentry, and the relay forwards them to the notify provider."
+                },
+                "tier_routes": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Default alert route per tier (defaults: critical -> p0_prod, standard -> p1_ops, best-effort -> p1_ops). A service's providers.notify.route or alert_route overrides it.",
+                  "properties": {
+                    "critical": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "standard": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "best-effort": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
                 }
               }
             }
@@ -627,6 +655,16 @@
             "default": "standard",
             "description": "Criticality. Drives default objectives and alert levels."
           },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "api",
+              "worker",
+              "cron"
+            ],
+            "default": "api",
+            "description": "What the service is. api: serves HTTP, so L0 needs uptime checks of its probes. worker / cron: no HTTP port, so L0 needs heartbeats instead (declare at least one in heartbeats)."
+          },
           "level": {
             "type": "string",
             "enum": [
@@ -636,7 +674,7 @@
               "L3"
             ],
             "default": "L1",
-            "description": "Target onboarding level. L0 = uptime checks + alert delivery; L1 = + error tracking; L2 = + heartbeat monitoring for declared heartbeats; L3 = + deploy markers. `keel-stack doctor` reports the level actually reached."
+            "description": "Target onboarding level. L0 = alert delivery + uptime checks (kind api) or heartbeats (kind worker / cron); L1 = + error tracking; L2 = + heartbeat monitoring for declared heartbeats (kind api; worker / cron already need them at L0); L3 = + deploy markers. `keel-stack doctor` reports the level actually reached."
           },
           "owner": {
             "type": "string",
@@ -789,7 +827,16 @@
                       },
                       "team": {
                         "type": "string",
-                        "description": "Sentry team slug, used when `keel-stack setup` creates the project (default: env SENTRY_TEAM)."
+                        "description": "Sentry team slug, used when keel-stack creates the project (default: env SENTRY_TEAM)."
+                      },
+                      "tag_key": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_.:-]+$",
+                        "description": "Sentry tag that tells services sharing one project apart (for example component or server_name). When set, keel-stack checks that events with tag_key=tag_value arrived and gives each service its own alert rule filtered on that tag."
+                      },
+                      "tag_value": {
+                        "type": "string",
+                        "description": "Value of tag_key for this service (default: the service name)."
                       }
                     }
                   }

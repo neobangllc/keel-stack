@@ -166,6 +166,25 @@ def main() -> int:
             check("shared project --apply: webhook enabled once (2 calls) + one rule, not three times", len(state.sentry_rules["mono"]) == 1 and len(state.writes()) - writes == 3, str(state.writes()[writes:]))
             p = run("--service", "worker-b", "--json")
             check("--service on a sharing service wires it directly (already done -> exists)", all(a["status"] == "exists" for a in json.loads(p.stdout)["results"][0]["actions"]), p.stdout[:400])
+
+            # Shared project told apart by a tag: one webhook, but one filtered rule per service.
+            shared["providers"]["errors"]["tag_key"] = "component"
+            state.add_project("tagged", "22")
+            shared["providers"]["errors"]["project"] = "tagged"
+            (tdir / "stack.yml").write_text(yaml.safe_dump(shared), encoding="utf-8")
+            writes = len(state.writes())
+            p = run("--apply", "--json")
+            rules = state.sentry_rules["tagged"]
+            filters = sorted(r["filters"][0]["value"] for r in rules)
+            check(
+                "tag_key: one webhook for the project, one new-issue rule per service filtered on component=<service>",
+                p.returncode == 0 and filters == ["api", "worker-a", "worker-b"]
+                and all(r["filters"][0]["key"] == "component" and r["filters"][0]["id"].endswith("TaggedEventFilter") for r in rules)
+                and [c[0] for c in state.writes()[writes:]].count("PUT") == 1,
+                json.dumps(rules)[:500],
+            )
+            again = run("--json")
+            check("tag_key: re-run is idempotent", all(a["status"] in ("exists", "shared") for r in json.loads(again.stdout)["results"] for a in r["actions"]), again.stdout[:500])
             (tdir / "stack.yml").write_text(yaml.safe_dump(stack), encoding="utf-8")
 
             outs = dry.stdout + p.stdout + again.stdout + run("--apply").stdout

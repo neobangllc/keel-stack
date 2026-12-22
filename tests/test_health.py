@@ -17,6 +17,8 @@ from keel_stack.config import resolve_config, validate_against_schema, validate_
 from keel_stack.health.model import (  # noqa: E402
     TIER_DEFAULTS,
     capabilities_for_level,
+    required_capabilities,
+    sentry_tag,
     load_service_health,
     validate_health_document,
 )
@@ -193,6 +195,36 @@ def test_providers() -> None:
         "levels are cumulative capability sets",
         capabilities_for_level("L0") == ["uptime", "notify"]
         and capabilities_for_level("L3") == ["uptime", "notify", "errors", "heartbeat", "deploy_markers"],
+    )
+    check(
+        "worker / cron: heartbeat (not uptime) is the L0 signal",
+        capabilities_for_level("L0", "worker") == ["heartbeat", "notify"]
+        and capabilities_for_level("L3", "cron") == ["heartbeat", "notify", "errors", "deploy_markers"],
+    )
+    wk, errs = resolve(stack([{"name": "w", "tier": "critical", "kind": "worker", "probes": {"readiness": "https://w.example.com/"}, "heartbeats": [{"name": "tick", "max_age": "15m"}]}]))
+    check("a worker that declares probes gets them checked from L0 too", not errs and required_capabilities(wk[0], "L0") == ["uptime", "heartbeat", "notify"], str(errs))
+    _, errs = resolve(stack([{"name": "w", "tier": "standard", "kind": "cron"}]))
+    check("kind cron without heartbeats is rejected", any("needs at least one heartbeat" in e for e in errs), str(errs))
+
+    routed, _ = resolve({**stack([
+        {"name": "c", "tier": "critical"}, {"name": "s", "tier": "standard"}, {"name": "b", "tier": "best-effort"},
+        {"name": "o", "tier": "best-effort", "alert_route": "data_pipeline"},
+        {"name": "d", "tier": "critical", "providers": {"notify": {"provider": "feishu", "route": "ext_api"}}},
+    ]), "providers": {"notify": {"provider": "feishu", "tier_routes": {"best-effort": "heartbeat"}}}})
+    got = {r["name"]: r["providers"]["notify"]["route"] for r in routed}
+    check(
+        "alert routes by tier (critical p0_prod, standard p1_ops), tier_routes override, alert_route / service route win",
+        got == {"c": "p0_prod", "s": "p1_ops", "b": "heartbeat", "o": "data_pipeline", "d": "ext_api"}
+        and all("tier_routes" not in r["providers"]["notify"] for r in routed),
+        str(got),
+    )
+    tagged, _ = resolve({**stack([{"name": "a", "tier": "standard"}, {"name": "b", "tier": "standard", "providers": {"errors": {"provider": "sentry", "tag_value": "jobs"}}}]),
+                         "providers": {"errors": {"provider": "sentry", "project": "mono", "tag_key": "server_name", "tag_value": "ignored"}}})
+    check(
+        "Sentry tag: tag_value defaults to the service name, a stack-wide tag_value is ignored, service override kept",
+        [sentry_tag(t) for t in tagged] == [("server_name", "a"), ("server_name", "jobs")]
+        and [t["providers"]["errors"]["project"] for t in tagged] == ["mono", "mono"],
+        str([t["providers"]["errors"] for t in tagged]),
     )
 
 
