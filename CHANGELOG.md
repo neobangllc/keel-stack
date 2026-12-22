@@ -2,7 +2,7 @@
 
 All notable changes to `keel-stack` are documented in this file.
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-22
 
 ### Added
 - Declarative single-file configuration (`stack.yml`) backed by Draft-07 JSON Schema (`.keel-stack/schema.json`) and `.env.example`.
@@ -26,3 +26,5 @@ All notable changes to `keel-stack` are documented in this file.
 - `alert-relay` now verifies PagerDuty receipts (`status` must be `success`), as `notify-test` already did. Before, any 2xx counted as delivered.
 - `alert-relay` returns `400` or `413` for a malformed `Content-Length`, a non-UTF-8 or invalid JSON body, or a body over `ALERT_RELAY_MAX_BODY_BYTES` (default 1 MiB). Before, the connection was dropped or the handler hung.
 - `metrics.provider: aws-amp` without `metrics.external_endpoint` no longer silently ships the hardcoded `us-east-1` / `ws-example` remote_write URL. `sync` and `check` now print a warning with the exact URL to set; it is never an error, even with `--strict`. The rendered placeholder uses `aws_region` and an obvious `ws-REPLACE-ME` workspace.
+
+[0.1.0]: https://github.com/brizenchi/keel-stack/releases/tag/v0.1.0
