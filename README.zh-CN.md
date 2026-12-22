@@ -92,5 +92,5 @@ SaaS 业务 ──OTLP──► [Caddy TLS+鉴权] ──► OTel Collector（me
 - [15 分钟 SaaS 接入指南](docs/saas-onboarding.md)
 - [与 `keel` 双仓集成（Contracts A / B / C）](docs/keel-integration.md)
 - [运维手册、备份恢复与常见 Runbook](docs/operations.md)
-- [设计提案：可插拔的服务健康监控范式](docs/pluggable-design.md)（提案，尚未实现）
+- [设计提案：服务健康度范式](docs/service-health-paradigm.md)（提案，尚未实现）
 - [配置示例](examples/full-oss.stack.yml) · [更新日志](CHANGELOG.md) · [开源协议](LICENSE)
