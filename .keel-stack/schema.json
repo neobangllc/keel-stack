@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://raw.githubusercontent.com/jhlsss/keel-stack/main/.keel-stack/schema.json",
+  "$id": "https://raw.githubusercontent.com/brizenchi/keel-stack/main/.keel-stack/schema.json",
   "title": "keel-stack configuration (stack.yml)",
   "description": "Single declarative configuration for pluggable, cloud-agnostic Docker runtime health and full-stack observability.",
   "type": "object",

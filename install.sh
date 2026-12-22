@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Cross-platform Linux/macOS installer for keel-stack.
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/jhlsss/keel-stack/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/brizenchi/keel-stack/main/install.sh | bash
 # Or from a local checkout:
 #   ./install.sh [--dir /path/to/install] [--bin-dir ~/.local/bin]
 set -euo pipefail
 
-REPO_URL="${KEEL_STACK_REPO:-https://github.com/jhlsss/keel-stack.git}"
+REPO_URL="${KEEL_STACK_REPO:-https://github.com/brizenchi/keel-stack.git}"
 REF="${KEEL_STACK_REF:-main}"
 INSTALL_DIR="${KEEL_STACK_HOME:-$HOME/.keel-stack}"
 BIN_DIR="${KEEL_STACK_BIN_DIR:-$HOME/.local/bin}"
