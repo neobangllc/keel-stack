@@ -1,11 +1,11 @@
 """Sentry Web API client (SaaS or self-hosted). Env: SENTRY_AUTH_TOKEN, SENTRY_ORG, SENTRY_URL."""
 from __future__ import annotations
 
-import os
 import urllib.error
 import urllib.parse
 from typing import Any
 
+from .. import credentials as creds
 from .http import VendorError, request_json
 
 DEFAULT_URL = "https://sentry.io"
@@ -16,11 +16,11 @@ RULE_NAME = "keel-stack: new issue -> notify"
 
 
 def credentials(organization: str = "") -> tuple[str, str, str]:
-    """(base_url, token, org) from the environment; org may be overridden by the declaration."""
+    """(base_url, token, org) from the environment / .env; org may be overridden by the declaration."""
     return (
-        (os.environ.get("SENTRY_URL") or DEFAULT_URL).rstrip("/"),
-        os.environ.get("SENTRY_AUTH_TOKEN", "").strip(),
-        (organization or os.environ.get("SENTRY_ORG", "")).strip(),
+        (creds.lookup("sentry", "url") or DEFAULT_URL).rstrip("/"),
+        creds.lookup("sentry", "token"),
+        (organization or creds.lookup("sentry", "org")).strip(),
     )
 
 
@@ -34,7 +34,7 @@ class SentryClient:
         self.token = token
         self.org = org
 
-    def _call(self, method: str, path: str, body: Any = None, ok: tuple[int, ...] = (200, 201, 204)) -> Any:
+    def _call(self, method: str, path: str, body: Any = None, ok: tuple[int, ...] = (200, 201, 202, 204)) -> Any:
         status, data = request_json(method, f"{self.base}/api/0{path}", token=self.token, body=body)
         if status in ok:
             return data
@@ -87,6 +87,12 @@ class SentryClient:
     def create_rule(self, slug: str, tag: tuple[str, str] | None = None) -> dict[str, Any]:
         return self._call("POST", f"{self._p(slug)}/rules/", rule_body(tag))
 
+    def update_rule(self, slug: str, rule_id: str, tag: tuple[str, str] | None = None) -> dict[str, Any]:
+        return self._call("PUT", f"{self._p(slug)}/rules/{urllib.parse.quote(str(rule_id))}/", rule_body(tag))
+
+    def delete_rule(self, slug: str, rule_id: str) -> None:
+        self._call("DELETE", f"{self._p(slug)}/rules/{urllib.parse.quote(str(rule_id))}/")
+
 
 def plugin_urls(plugin: dict[str, Any] | None) -> list[str]:
     if not plugin:
@@ -116,7 +122,8 @@ def rule_body(tag: tuple[str, str] | None = None) -> dict[str, Any]:
 
 def _rule_tag_ok(rule: dict[str, Any], tag: tuple[str, str] | None) -> bool:
     if tag is None:
-        return True
+        # An untagged service needs a rule for every new issue, not one narrowed to another service's tag.
+        return not any(f.get("id") == TAGGED_EVENT_FILTER for f in rule.get("filters") or [])
     return any(
         f.get("id") == TAGGED_EVENT_FILTER and f.get("key") == tag[0] and f.get("value") == tag[1] and f.get("match", "eq") == "eq"
         for f in rule.get("filters") or []

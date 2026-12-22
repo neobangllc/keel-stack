@@ -27,6 +27,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from . import credentials as creds
 from . import notify
 from .health.model import load_service_health, sentry_tag
 from .vendors import betterstack, feishu, sentry
@@ -92,7 +93,7 @@ def verify_notify(svc: dict[str, Any], eff: dict[str, Any], res: CapVerify, yes:
         provider="feishu",
         primary_url=url,
         fallback_url="",
-        sign_secret=os.environ.get("FEISHU_SIGN_SECRET", ""),
+        sign_secret=creds.lookup("feishu", "sign_secret"),
         title=title,
         message=f"这是 keel-stack 的通知链路测试（服务 {svc['name']}，路由 {route}）。收到即说明告警能送达，无需处理。",
         severity="P2",
@@ -111,7 +112,7 @@ def verify_notify(svc: dict[str, Any], eff: dict[str, Any], res: CapVerify, yes:
 
 def _relay_seen(relay_url: str, event_id: str) -> dict[str, Any] | None:
     url = relay_url.rstrip("/") + f"/verify/sentry/{event_id}"
-    token = os.environ.get("ALERT_RELAY_WEBHOOK_TOKEN", "").strip()
+    token = creds.lookup("relay", "token")
     if token:
         url += "?" + urllib.parse.urlencode({"token": token})
     try:
@@ -130,7 +131,7 @@ def verify_errors(svc: dict[str, Any], res: CapVerify, yes: bool, marker: str, t
     slug = str(cfg.get("project") or svc["name"])
     base, token, org = sentry.credentials(str(cfg.get("organization") or ""))
     client = sentry.SentryClient(base, token, org) if token and org else None
-    dsn = os.environ.get("SENTRY_DSN", "").strip()
+    dsn = creds.lookup("sentry", "dsn")
     if not dsn and client:
         try:
             dsn = sentry.dsn_from_api(client, slug)

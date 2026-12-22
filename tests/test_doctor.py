@@ -120,8 +120,8 @@ def main() -> int:
                 w["uptime"]["status"] == "missing" and any("https://www.example.com/healthz" in s for s in w["uptime"]["next_steps"]),
             )
             check(
-                "web errors missing: Sentry project absent, next step is setup sentry-feishu",
-                w["errors"]["status"] == "missing" and any("setup sentry-feishu --service web" in s for s in w["errors"]["next_steps"]),
+                "web errors missing: Sentry project absent, next step is keel-stack plan / apply",
+                w["errors"]["status"] == "missing" and any("keel-stack apply --service web" in s for s in w["errors"]["next_steps"]),
             )
             check("web heartbeat n/a (no heartbeats declared)", w["heartbeat"]["status"] == "n/a")
             svc_w = next(s for s in report["services"] if s["name"] == "web")

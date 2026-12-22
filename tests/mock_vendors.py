@@ -109,7 +109,7 @@ def start(state: MockState) -> tuple[http.server.ThreadingHTTPServer, str]:
         def _route(self, method: str) -> None:
             parsed = urllib.parse.urlsplit(self.path)
             path, query = parsed.path, urllib.parse.parse_qs(parsed.query)
-            body = self._body() if method in ("POST", "PUT") else None
+            body = self._body() if method in ("POST", "PUT", "PATCH") else None
             state.calls.append((method, self.path, body))
             base = f"http://{self.headers.get('Host')}"
 
@@ -156,9 +156,21 @@ def start(state: MockState) -> tuple[http.server.ThreadingHTTPServer, str]:
                         return self._send(200, keys)
                     if rest == ["rules"]:
                         if method == "POST":
-                            state.sentry_rules[slug].append(body)
-                            return self._send(201, {"id": str(len(state.sentry_rules[slug])), **body})
+                            rule = {"id": str(1000 + len(state.calls)), **body}
+                            state.sentry_rules[slug].append(rule)
+                            return self._send(201, rule)
                         return self._send(200, state.sentry_rules[slug])
+                    if rest[0] == "rules" and len(rest) == 2:
+                        idx = next((i for i, r in enumerate(state.sentry_rules[slug]) if str(r.get("id")) == rest[1]), None)
+                        if idx is None:
+                            return self._send(404, {"detail": "not found"})
+                        if method == "PUT":
+                            state.sentry_rules[slug][idx] = {"id": rest[1], **body}
+                            return self._send(200, state.sentry_rules[slug][idx])
+                        if method == "DELETE":
+                            state.sentry_rules[slug].pop(idx)
+                            return self._send(202)
+                        return self._send(200, state.sentry_rules[slug][idx])
                     if rest == ["plugins", "webhooks"]:
                         plug = state.sentry_plugins[slug]
                         if method == "POST":
@@ -212,6 +224,12 @@ def start(state: MockState) -> tuple[http.server.ThreadingHTTPServer, str]:
 
         def do_PUT(self) -> None:
             self._route("PUT")
+
+        def do_PATCH(self) -> None:
+            self._route("PATCH")
+
+        def do_DELETE(self) -> None:
+            self._route("DELETE")
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()

@@ -12,10 +12,18 @@ All notable changes to `keel-stack` are documented in this file.
 - **Hosted-only mode.** A `stack.yml` that declares `providers:` and no `presets` or self-hosted slots (or says `presets: []`) renders only alert-relay: its Compose service, config and build context, plus the health catalog.
 - alert-relay names the service behind a Sentry alert from the project's tag (`tag_key`), or from the project when only one service uses it, and routes it by that service's tier.
 
+- **`keel-stack plan` / `keel-stack apply`.** Like Terraform, but without a state file.
+  - `plan` reads each provider's real state and lists what is missing, what would be created and what would be changed. `--fail-on drift` turns it into a CI gate.
+  - `apply` carries out the plan after confirmation (`--yes` in CI) and is idempotent.
+  - Only resources keel-stack created are changed: Sentry rules carry the `keel-stack: ` name prefix. Deleting them needs `--prune`.
+  - Providers are plugins (`keel_stack/providers/`) that read state, compute the difference and apply one change. This release ships `sentry` and `feishu`.
+- **Credential references.** The optional `credentials:` block in `stack.yml` accepts only `${VAR}` references. Values come from the environment, or from `.env` next to `stack.yml`; doctor, verify, plan and apply all read `.env`.
+
 ### Fixed
 - `ALERT_RELAY_WEBHOOK_TOKEN` is passed to alert-relay in the generated Compose. Self-hosted Alertmanager (bearer token from a file written at container start) and Grafana (`?token=` expanded from its environment) send it too, so setting the token no longer breaks self-hosted alerts.
 
 ### Changed
+- `keel-stack setup sentry-feishu` is now an alias for `plan --provider sentry` (and, with `--apply`, for `apply --provider sentry --yes`). It prints a hint to switch to plan / apply.
 - `presets: []` now means hosted-only mode (it used to render the default stack without presets).
 - Services without an explicit route used to alert on `p0_prod`. Standard and best-effort services now use `p1_ops` (`ALERT_WEBHOOK_P1_OPS`, falling back to `ALERT_WEBHOOK_URL`). Set `providers.notify.route: p0_prod` in `stack.yml` to keep the old behaviour.
 - doctor's hints: the Sentry token hint lists `team:read` (needed to create projects) and mentions `providers.errors.organization` as an alternative to `SENTRY_ORG`. Columns stay aligned with Chinese text.
