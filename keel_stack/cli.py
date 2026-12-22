@@ -647,6 +647,28 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 1 if report["failed"] else 0
 
 
+def cmd_setup(args: argparse.Namespace) -> int:
+    from .setup import render_text as setup_text
+    from .setup import run_setup
+    from .setup import to_json as setup_json
+
+    cfg_path = pathlib.Path(args.config).resolve()
+    if not cfg_path.is_file():
+        print(f"error: {cfg_path} not found", file=sys.stderr)
+        return 2
+    eff, errs, _ = _load_validated(cfg_path)
+    if errs:
+        for e in errs:
+            print(f"error: {e}", file=sys.stderr)
+        return 2
+    report = run_setup(eff, cfg_path.parent, only=args.service, apply=bool(args.apply))
+    if args.service and not report["results"]:
+        print(f"error: no managed service named {args.service!r} with errors provider sentry", file=sys.stderr)
+        return 2
+    print(setup_json(report) if args.json else setup_text(report))
+    return 1 if report["failed"] else 0
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     cfg_path, base_dir, out_dir = _config_and_dirs(args.config)
     try:
@@ -826,6 +848,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_vf.add_argument("--hold", type=float, default=60.0, help="Seconds before auto-resolving the uptime test incident (default 60)")
     p_vf.add_argument("--json", action="store_true", help="Machine-readable JSON output")
     p_vf.set_defaults(func=cmd_verify)
+
+    # setup
+    p_su = sub.add_parser("setup", help="Wire hosted providers automatically (dry-run unless --apply)")
+    p_su.add_argument("recipe", choices=["sentry-feishu"], help="sentry-feishu: Sentry project + new-issue alert rule -> alert-relay -> Feishu")
+    p_su.add_argument("--config", default="stack.yml", help="Path to stack.yml")
+    p_su.add_argument("--service", help="Only this service")
+    p_su.add_argument("--apply", action="store_true", help="Actually change the provider (otherwise print the plan)")
+    p_su.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+    p_su.set_defaults(func=cmd_setup)
 
     # status
     p_st = sub.add_parser("status", help="Show active presets, providers, retention, endpoints, and Docker status")

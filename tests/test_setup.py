@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Tests for `keel-stack setup sentry-feishu` against a mocked Sentry (no external calls)."""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+import yaml
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "tests"))
+
+import mock_vendors as mv  # noqa: E402
+
+CLI = str(REPO_ROOT / "bin" / "keel-stack")
+RELAY = "https://relay.example.com"
+RELAY_TOKEN = "relay-secret-DO_NOT_LEAK"
+PASSED = 0
+FAILED = 0
+
+
+def check(name: str, cond: bool, detail: str = "") -> None:
+    global PASSED, FAILED
+    if cond:
+        PASSED += 1
+        print(f"  [PASS] {name}")
+    else:
+        FAILED += 1
+        print(f"  [FAIL] {name}" + (f" :: {detail}" if detail else ""), file=sys.stderr)
+
+
+def main() -> int:
+    print("\n[setup] keel-stack setup sentry-feishu (mocked Sentry)")
+    state = mv.MockState()
+    srv, base = mv.start(state)
+    try:
+        state.add_project("billing-api", "11")
+        state.sentry_plugins["billing-api"] = {"enabled": True, "config": [{"name": "urls", "value": "https://ci.example.com/hook"}]}
+        with tempfile.TemporaryDirectory(prefix="keel-setup-") as td:
+            tdir = pathlib.Path(td)
+            stack = {
+                "version": 1,
+                "presets": ["minimal"],
+                "providers": {"errors": "sentry", "notify": {"provider": "feishu", "relay_url": RELAY}},
+                "services": [
+                    {"name": "billing-api", "tier": "critical"},
+                    {"name": "web", "tier": "standard", "providers": {"errors": {"provider": "sentry", "team": "backend"}}},
+                    {"name": "legacy", "tier": "standard", "providers": {"errors": "keel-stack"}},
+                ],
+            }
+            (tdir / "stack.yml").write_text(yaml.safe_dump(stack), encoding="utf-8")
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("SENTRY_", "ALERT_RELAY"))}
+            env.update({"SENTRY_URL": base, "SENTRY_AUTH_TOKEN": mv.SENTRY_TOKEN, "SENTRY_ORG": "acme", "ALERT_RELAY_WEBHOOK_TOKEN": RELAY_TOKEN})
+
+            def run(*args: str, e: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+                return subprocess.run([CLI, "setup", "sentry-feishu", *args], cwd=str(tdir), env=e or env, capture_output=True, text=True)
+
+            dry = run("--json")
+            rep = json.loads(dry.stdout)
+            names = [r["service"] for r in rep["results"]]
+            acts = {r["service"]: {a["name"]: a["status"] for a in r["actions"]} for r in rep["results"]}
+            check("only services with errors: sentry are handled (legacy keel-stack skipped)", names == ["billing-api", "web"], str(names))
+            check("dry-run is the default and changes nothing at Sentry", not rep["apply"] and state.writes() == [], str(state.writes()))
+            check(
+                "plan: billing-api exists -> webhook + rule planned; web -> create project in team backend",
+                acts["billing-api"] == {"Sentry 项目": "exists", "Webhook → alert-relay": "planned", "新 issue 告警规则": "planned"}
+                and acts["web"]["创建 Sentry 项目"] == "planned",
+                json.dumps(acts, ensure_ascii=False),
+            )
+
+            p = run("--apply", "--json")
+            rep = json.loads(p.stdout)
+            acts = {r["service"]: {a["name"]: a["status"] for a in r["actions"]} for r in rep["results"]}
+            plugin = state.sentry_plugins["billing-api"]
+            urls = plugin["config"][0]["value"].split("\n")
+            check(
+                "--apply: webhook enabled -> <relay>/webhook/sentry?token=..., existing webhook URL kept",
+                p.returncode == 0 and plugin["enabled"] and urls[0] == "https://ci.example.com/hook"
+                and urls[1] == f"{RELAY}/webhook/sentry?token={RELAY_TOKEN}",
+                str(urls),
+            )
+            rule = state.sentry_rules["billing-api"][-1] if state.sentry_rules["billing-api"] else {}
+            check(
+                "--apply: new-issue rule created (FirstSeenEvent -> NotifyEventService webhooks)",
+                rule.get("conditions") == [{"id": "sentry.rules.conditions.first_seen_event.FirstSeenEventCondition"}]
+                and rule.get("actions") == [{"id": mv.WEBHOOK_ACTION, "service": "webhooks"}],
+                json.dumps(rule),
+            )
+            check(
+                "--apply: web project created in team backend, then wired",
+                "web" in state.sentry_projects and acts["web"]["创建 Sentry 项目"] == "done"
+                and state.sentry_plugins["web"]["enabled"] and len(state.sentry_rules["web"]) == 1,
+                json.dumps(acts, ensure_ascii=False),
+            )
+
+            writes = len(state.writes())
+            again = run("--json")
+            rep2 = json.loads(again.stdout)
+            check(
+                "idempotent: re-run plans nothing and writes nothing",
+                all(a["status"] == "exists" for r in rep2["results"] for a in r["actions"]) and len(state.writes()) == writes,
+                again.stdout[:600],
+            )
+            run("--apply")
+            check("idempotent: re-run with --apply still writes nothing", len(state.writes()) == writes)
+
+            env_nt = dict(env)
+            env_nt.pop("SENTRY_TEAM", None)
+            stack["services"].append({"name": "orphan", "tier": "standard"})
+            (tdir / "stack.yml").write_text(yaml.safe_dump(stack), encoding="utf-8")
+            p = run("--service", "orphan", "--json", e=env_nt)
+            r = json.loads(p.stdout)["results"][0]
+            check("missing project without a team -> blocked with a hint, exit 1", p.returncode == 1 and r["actions"][-1]["status"] == "blocked" and "SENTRY_TEAM" in r["actions"][-1]["detail"])
+
+            env_nc = {k: v for k, v in env.items() if k != "SENTRY_AUTH_TOKEN"}
+            p = run("--service", "billing-api", "--json", e=env_nc)
+            check("no credentials -> blocked, exit 1", p.returncode == 1 and json.loads(p.stdout)["results"][0]["actions"][0]["status"] == "blocked")
+
+            stack["providers"]["notify"].pop("relay_url")
+            (tdir / "stack.yml").write_text(yaml.safe_dump(stack), encoding="utf-8")
+            p = run("--service", "billing-api")
+            check("no relay_url -> blocked with the providers.notify.relay_url hint", p.returncode == 1 and "relay_url" in p.stdout)
+
+            outs = dry.stdout + p.stdout + again.stdout + run("--apply").stdout
+            check("credentials and the relay token are never printed", mv.SENTRY_TOKEN not in outs and RELAY_TOKEN not in outs)
+            check("human output is Chinese with a dry-run hint", "dry-run" in run().stdout)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    print(f"\nSetup summary: {PASSED}/{PASSED + FAILED} checks passed, {FAILED} failed.")
+    return 1 if FAILED else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
