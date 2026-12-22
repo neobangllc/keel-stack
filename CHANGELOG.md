@@ -2,39 +2,56 @@
 
 All notable changes to `keel-stack` are documented in this file.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-22
+
+Onboarding now runs entirely from the command line and YAML. It works like Terraform, but without a state file:
+- `stack.yml` says which provider covers each capability and where alerts go;
+- each `health.yml` says what the service needs;
+- `keel-stack plan` reads every provider's real state and lists what is missing, what it would create and what it would change;
+- `keel-stack apply` carries out that plan.
+
+Highlights:
+- **plan / apply.** `plan` is read-only, and `--fail-on drift` makes it a CI gate. `apply` asks for confirmation (`--yes` in CI) and is idempotent. Only resources keel-stack created are changed (their names start with `keel-stack: `); hand-made ones are never touched, and deleting needs `--prune`.
+- **Provider plugins.** Each provider is a plugin that reads its state, computes the difference and applies one change. This release ships `sentry`, `betterstack` and `feishu`.
+- **Better Stack is set up automatically.** `apply` creates uptime monitors and heartbeats. **The Better Stack create / update / delete calls follow its API docs but have only been tested against a mock, not yet against a real Better Stack account.** Check `plan` before the first `apply`.
+- **Levels by service kind.** `kind: api | worker | cron`: an api proves it is alive through uptime checks, a worker or cron job through heartbeats.
+- **Alerts routed by tier.** Critical services go to `p0_prod`, the others to `p1_ops`; both can be overridden.
+- **Hosted-only mode.** Without `presets`, `keel-stack sync` renders only alert-relay.
+- **The relay token reaches alert-relay.** `ALERT_RELAY_WEBHOOK_TOKEN` is passed to alert-relay, and self-hosted Alertmanager and Grafana send it too.
+
+Upgrading from 0.2.0:
+- Standard and best-effort services now alert on `p1_ops` (see *Changed*).
+- `presets: []` now means hosted-only mode.
+- `setup sentry-feishu` still works, as an alias of plan / apply.
 
 ### Added
-- **`kind: api | worker | cron`** in the health contract. An api's L0 is uptime checks of its probes. A worker or cron job has no HTTP port, so its L0 is its heartbeats, and it must declare at least one.
-- **Alert routes by tier.** By default, critical services alert on `p0_prod`, and standard and best-effort services on `p1_ops`. Override with `providers.notify.tier_routes` in `stack.yml`, or per service with `providers.notify.route` / `alert_route`.
-- **Shared Sentry projects told apart by a tag.** Set `providers.errors.tag_key` (for example `server_name`); `tag_value` defaults to the service name. doctor checks for events with that tag, and setup creates one new-issue rule per service, filtered on it.
-
-- **Hosted-only mode.** A `stack.yml` that declares `providers:` and no `presets` or self-hosted slots (or says `presets: []`) renders only alert-relay: its Compose service, config and build context, plus the health catalog.
-- alert-relay names the service behind a Sentry alert from the project's tag (`tag_key`), or from the project when only one service uses it, and routes it by that service's tier.
-
 - **`keel-stack plan` / `keel-stack apply`.** Like Terraform, but without a state file.
   - `plan` reads each provider's real state and lists what is missing, what would be created and what would be changed. `--fail-on drift` turns it into a CI gate.
   - `apply` carries out the plan after confirmation (`--yes` in CI) and is idempotent.
-  - Only resources keel-stack created are changed: Sentry rules carry the `keel-stack: ` name prefix. Deleting them needs `--prune`.
+  - Only resources keel-stack created are changed: Sentry rules and Better Stack monitors / heartbeats carry the `keel-stack: ` name prefix. Deleting them needs `--prune`.
   - Providers are plugins (`keel_stack/providers/`) that read state, compute the difference and apply one change. This release ships `sentry`, `betterstack` and `feishu`.
-- **Better Stack is wired automatically.** For every probe URL no monitor covers, `apply` creates a monitor named `keel-stack: <service> <probe>`, checked every 180 s (critical / standard) or 300 s (best-effort), or at `providers.uptime.check_frequency`. For every declared heartbeat it creates `keel-stack: <name>`, with period + grace = `max_age`. It unpauses and re-times the monitors / heartbeats it created, and deletes them with `--prune` once they are no longer declared. Hand-made monitors and heartbeats count as coverage and are never touched.
+- **Better Stack is wired automatically** (not yet verified against a real account).
+  - For every probe URL no monitor covers, `apply` creates a monitor named `keel-stack: <service> <probe>`. It is checked every 180 s (critical / standard) or 300 s (best-effort), or at `providers.uptime.check_frequency`.
+  - For every declared heartbeat it creates `keel-stack: <name>`, with period + grace = `max_age`.
+  - It unpauses and re-times the monitors / heartbeats it created, and deletes them with `--prune` once they are no longer declared. Hand-made monitors and heartbeats count as coverage and are never touched.
 - **Credential references.** The optional `credentials:` block in `stack.yml` accepts only `${VAR}` references. Values come from the environment, or from `.env` next to `stack.yml`; doctor, verify, plan and apply all read `.env`.
-
+- **`kind: api | worker | cron`** in the health contract. An api's L0 is uptime checks of its probes. A worker or cron job has no HTTP port, so its L0 is its heartbeats, and it must declare at least one.
+- **Alert routes by tier.** By default, critical services alert on `p0_prod`, and standard and best-effort services on `p1_ops`. Override with `providers.notify.tier_routes` in `stack.yml`, or per service with `providers.notify.route` / `alert_route`.
+- **Shared Sentry projects told apart by a tag.** Set `providers.errors.tag_key` (for example `server_name`); `tag_value` defaults to the service name. doctor checks for events with that tag, and `apply` creates one new-issue rule per service, filtered on it.
+- **Hosted-only mode.** A `stack.yml` that declares `providers:` and no `presets` or self-hosted slots (or says `presets: []`) renders only alert-relay: its Compose service, config and build context, plus the health catalog.
+- alert-relay names the service behind a Sentry alert from the project's tag (`tag_key`), or from the project when only one service uses it, and routes it by that service's tier.
+- `keel-stack doctor` adds `level_if_verified`: the level reached if every unverified capability turns out connected. The text report shows it next to the current level.
 - Docs: README (both languages) and the startup guide now walk through YAML → `plan` → `apply` → `verify`. `examples/startup.stack.yml` is in hosted-only mode and includes a worker. The roadmap (`docs/health-contract.md` §11) lists what is not done yet: `init` (generating the YAML from a repository) and deploying alert-relay automatically.
 
-### Fixed
-- `ALERT_RELAY_WEBHOOK_TOKEN` is passed to alert-relay in the generated Compose. Self-hosted Alertmanager (bearer token from a file written at container start) and Grafana (`?token=` expanded from its environment) send it too, so setting the token no longer breaks self-hosted alerts.
-
 ### Changed
-- `keel-stack setup sentry-feishu` is now an alias for `plan --provider sentry` (and, with `--apply`, for `apply --provider sentry --yes`). It prints a hint to switch to plan / apply.
-- `presets: []` now means hosted-only mode (it used to render the default stack without presets).
 - Services without an explicit route used to alert on `p0_prod`. Standard and best-effort services now use `p1_ops` (`ALERT_WEBHOOK_P1_OPS`, falling back to `ALERT_WEBHOOK_URL`). Set `providers.notify.route: p0_prod` in `stack.yml` to keep the old behaviour.
+- `presets: []` now means hosted-only mode (it used to render the default stack without presets).
+- `keel-stack setup sentry-feishu` is now an alias for `plan --provider sentry` (and, with `--apply`, for `apply --provider sentry --yes`). It prints a hint to switch to plan / apply.
 - doctor's hints: the Sentry token hint lists `team:read` (needed to create projects) and mentions `providers.errors.organization` as an alternative to `SENTRY_ORG`. Columns stay aligned with Chinese text.
 
 ### Fixed
+- `ALERT_RELAY_WEBHOOK_TOKEN` is passed to alert-relay in the generated Compose. Self-hosted Alertmanager (bearer token from a file written at container start) and Grafana (`?token=` expanded from its environment) send it too, so setting the token no longer breaks self-hosted alerts.
 - `keel-stack verify` without `--yes` now prints the plan even when credentials are missing. Missing prerequisites are marked ⛔ ("set this before `--yes`") instead of failing, and the dry-run exits 0. With `--yes` they still fail. `uptime` is skipped for services without probes.
-- `keel-stack setup sentry-feishu` reports missing credentials and a missing `relay_url` together, and a dry-run still shows the planned steps. Services that share one Sentry project are wired once instead of once per service.
-- `keel-stack doctor` adds `level_if_verified`: the level reached if every unverified capability turns out connected. The text report shows it next to the current level. A worker with heartbeats but no probes gets a hint that heartbeats do not replace probes yet.
 
 ## [0.2.0] - 2026-12-22
 
@@ -130,5 +147,6 @@ Host/server monitoring is removed. `collectors.node_exporter` is deprecated, is 
 - `alert-relay` returns `400` or `413` for a malformed `Content-Length`, a non-UTF-8 or invalid JSON body, or a body over `ALERT_RELAY_MAX_BODY_BYTES` (default 1 MiB). Before, the connection was dropped or the handler hung.
 - `metrics.provider: aws-amp` without `metrics.external_endpoint` no longer silently ships the hardcoded `us-east-1` / `ws-example` remote_write URL. `sync` and `check` now print a warning with the exact URL to set; it is never an error, even with `--strict`. The rendered placeholder uses `aws_region` and an obvious `ws-REPLACE-ME` workspace.
 
+[0.3.0]: https://github.com/brizenchi/keel-stack/releases/tag/v0.3.0
 [0.2.0]: https://github.com/brizenchi/keel-stack/releases/tag/v0.2.0
 [0.1.0]: https://github.com/brizenchi/keel-stack/releases/tag/v0.1.0
