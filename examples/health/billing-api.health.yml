@@ -6,8 +6,14 @@ service:
   name: billing-api            # OpenTelemetry service.name
   namespace: payments          # OpenTelemetry service.namespace
   tier: critical               # critical | standard | best-effort
-  level: L2                    # target onboarding level (L0-L3)
+  level: L3                    # target onboarding level (L0-L3)
   owner: team-payments
+  providers:                   # which service covers each capability (credentials come from env vars)
+    errors: { provider: sentry, project: billing-api }
+    uptime: betterstack
+    notify: { provider: feishu, route: p0_prod }
+    heartbeat: betterstack
+    deploy_markers: sentry
   runbook: https://docs.example.com/runbooks/billing-api
   probes:
     liveness: https://billing.example.com/healthz

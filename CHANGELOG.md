@@ -12,6 +12,15 @@ All notable changes to `keel-stack` are documented in this file.
   - `keel-stack sync` renders the resolved contracts to `generated/health/catalog.json`.
   - Opt-in: only services that set `tier` or `health_file` are managed. Other services behave as before.
 
+- **Capability providers in the health contract (experimental).** `providers:` records which service covers each health capability:
+  - `uptime`: `betterstack`, `keel-stack`
+  - `notify`: `feishu` (`slack` / `pagerduty` / `webhook` are declaration-only)
+  - `errors`: `sentry`, `keel-stack`
+  - `heartbeat`: `betterstack`, `keel-stack`
+  - `deploy_markers`: `sentry`, `keel-stack`
+
+  Providers can be set per service (in `health.yml` or inline) or as stack-wide defaults in `stack.yml`. Older declarations stay valid: providers are inferred from the self-hosted stack where possible. Onboarding levels are now capability based (L0 uptime + notify, L1 + errors, L2 + heartbeat, L3 + deploy markers). Credentials only come from environment variables.
+
 ### Deprecated
 - `collectors.node_exporter` is ignored now and **will be removed in the next release**. Delete it from `stack.yml`, or the schema will reject it after that release.
 

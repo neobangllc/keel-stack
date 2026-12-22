@@ -16,6 +16,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from keel_stack.config import resolve_config, validate_against_schema, validate_semantics  # noqa: E402
 from keel_stack.health.model import (  # noqa: E402
     TIER_DEFAULTS,
+    capabilities_for_level,
     load_service_health,
     validate_health_document,
 )
@@ -156,9 +157,49 @@ def test_catalog_render() -> None:
     )
 
 
+def test_providers() -> None:
+    print("\n[health 3] Capability providers")
+    raw = yaml.safe_load((REPO_ROOT / "examples" / "startup.stack.yml").read_text(encoding="utf-8"))
+    check("examples/startup.stack.yml passes stack schema (top-level providers)", validate_against_schema(raw) == [])
+    svcs, errs = resolve(raw, REPO_ROOT / "examples")
+    by = {s["name"]: s for s in svcs}
+    b, w = by["billing-api"]["providers"], by["web"]["providers"]
+    check(
+        "health.yml providers declared; sentry project defaults to service name; notify route set",
+        not errs and b["errors"] == {"provider": "sentry", "project": "billing-api", "source": "declared"}
+        and b["notify"]["route"] == "p0_prod" and b["uptime"]["provider"] == "betterstack",
+        json.dumps(b),
+    )
+    check(
+        "stack-wide defaults apply to inline services; same-provider defaults merge options (relay_url)",
+        w["errors"]["source"] == "stack-default" and w["errors"]["project"] == "web"
+        and w["notify"]["relay_url"] == "https://relay.example.com" and b["notify"]["relay_url"] == "https://relay.example.com",
+        json.dumps(w),
+    )
+    legacy, _ = resolve(stack([{"name": "s", "tier": "standard", "probes": {"liveness": "https://s.example.com/healthz"}}]))
+    lp = legacy[0]["providers"]
+    check(
+        "old-style declarations stay valid: uptime inferred keel-stack (blackbox), notify inferred feishu, errors undeclared",
+        lp["uptime"] == {"provider": "keel-stack", "source": "inferred"}
+        and lp["notify"]["provider"] == "feishu" and lp["errors"]["provider"] is None,
+        json.dumps(lp),
+    )
+    gl, _ = resolve({**stack([{"name": "g", "tier": "standard"}], ["full-oss"])})
+    check("errors inferred keel-stack when the stack runs GlitchTip", gl[0]["providers"]["errors"]["provider"] == "keel-stack")
+    bad = {"version": 1, "service": {"name": "x", "providers": {"errors": "rollbar", "uptime": {"provider": "betterstack", "token": "t"}}}}
+    errs = validate_health_document(bad)
+    check("schema rejects unsupported providers and inline credentials", len(errs) >= 2, str(errs))
+    check(
+        "levels are cumulative capability sets",
+        capabilities_for_level("L0") == ["uptime", "notify"]
+        and capabilities_for_level("L3") == ["uptime", "notify", "errors", "heartbeat", "deploy_markers"],
+    )
+
+
 def main() -> int:
     test_contract_model()
     test_catalog_render()
+    test_providers()
     print(f"\nHealth summary: {PASSED}/{PASSED + FAILED} checks passed, {FAILED} failed.")
     return 1 if FAILED else 0
 
