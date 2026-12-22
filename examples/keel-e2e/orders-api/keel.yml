@@ -1,10 +1,6 @@
 # keel.yml of the orders-api service repo: the ONLY file the service team edits
-# for health. `keel sync` turns the `service` section into ops/health.yml.
-#
-# NOTE: the field names of the `service` section follow keel's plan for
-# health.yml generation; keel's own docs/configuration.md is authoritative.
-# Until keel's generator ships, ops/health.yml next to this file is written by
-# hand in the exact format keel will generate.
+# for health. `keel sync` turns the `service` section into ops/health.yml
+# (keel docs/service-health.md).
 version: 1
 presets:
   - go-backend
@@ -14,21 +10,27 @@ presets:
 
 service:
   name: orders-api                  # = OpenTelemetry service.name = Sentry server_name tag
+  kind: api                         # api | worker | cron
+  tier: critical                    # alerts go to p0_prod
+  level: L3                         # target: uptime + notify + errors + heartbeats + deploy markers
+  owner: team-orders
+  runbook: https://docs.example.com/runbooks/orders-api
   base_url: https://orders.example.com
   health_path: /healthz             # -> probes.liveness
   ready_path: /readyz               # -> probes.readiness
-  kind: api                         # api | worker | cron
-  tier: critical                    # alerts go to p0_prod
-  level: L3                         # target: uptime + notify + errors + deploy markers
-  owner: team-orders
-  runbook: https://docs.example.com/runbooks/orders-api
-  sentry:
-    project: acme-backend           # shared Sentry project...
-    tag_key: server_name            # ...told apart by this tag (value = service name)
+  providers:                        # copied as-is into health.yml providers
+    errors:
+      provider: sentry
+      project: acme-backend         # shared Sentry project...
+      tag_key: server_name          # ...told apart by this tag (tag_value defaults to the service name)
+    uptime: betterstack
+    heartbeat: betterstack
+    deploy_markers: sentry
   heartbeats:
-    - { name: orders-outbox-flush, max_age: 10m }
+    - name: orders-outbox-flush
+      max_age: 10m
   observability:
-    sentry_release: true            # release.yml registers a Sentry release -> L3
-  post_deploy:                      # keel post-deploy-verify.yml: health endpoints + new Sentry errors
-    soak: 10m
-    max_new_sentry_issues: 0
+    sentry_release: true            # release.yml registers a Sentry release -> context.deploy_markers -> L3
+    verify_sentry: true             # post-deploy check: health endpoints + new Sentry issues (default true with sentry)
+    verify_sentry_minutes: 10       # soak time before counting new issues (0-30, default 10)
+    verify_sentry_max_new_issues: 0 # more new issues in this release fails the deploy (default 0)
