@@ -589,7 +589,13 @@ def validate_semantics(
             f"metrics.external_endpoint: https://aps-workspaces.{region}.amazonaws.com/workspaces/<workspace-id>/api/v1/remote_write"
         )
 
-    # 6. Validate Contract A imported alert rules and extension paths
+    # 6. Service health contracts (health.yml files and inline declarations)
+    from .health.model import load_service_health
+
+    _, health_errs = load_service_health(eff, base_dir)
+    errors.extend(health_errs)
+
+    # 7. Validate Contract A imported alert rules and extension paths
     for src_label, rule_path in collect_imported_rule_files(eff, base_dir):
         if not rule_path.exists():
             errors.append(f"config: {src_label} references missing alert rules path: {rule_path}")
@@ -617,6 +623,12 @@ def compute_fingerprint(eff: dict[str, Any], base_dir: pathlib.Path) -> str:
         if rule_path.is_file():
             h.update(str(rule_path).encode("utf-8"))
             h.update(rule_path.read_bytes())
+    from .health.model import health_files
+
+    for hf in health_files(eff, base_dir):
+        if hf.is_file():
+            h.update(str(hf).encode("utf-8"))
+            h.update(hf.read_bytes())
     for d_str in (eff.get("extensions") or {}).get("extra_dashboards_dirs") or []:
         d = (base_dir / str(d_str)).resolve() if not pathlib.Path(str(d_str)).is_absolute() else pathlib.Path(str(d_str))
         if d.is_dir():

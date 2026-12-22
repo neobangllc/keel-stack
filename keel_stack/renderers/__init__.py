@@ -52,6 +52,15 @@ def render_all(eff: dict[str, Any], base_dir: pathlib.Path) -> tuple[dict[str, s
         files["alerts/rules.yml"] = rules_yaml
         files["alertmanager/alertmanager.yml"] = render_alertmanager_yaml(eff)
 
+    # 2b. Service health contracts: resolved catalog (backend-neutral output)
+    from ..health.model import load_service_health, render_catalog_json
+
+    health_services, health_errs = load_service_health(eff, base_dir)
+    if health_errs:
+        raise ValueError("; ".join(health_errs))
+    if health_services:
+        files["health/catalog.json"] = render_catalog_json(health_services)
+
     # 3. Probes
     if eff["probes"]["provider"] == "blackbox":
         files["blackbox/blackbox.yml"] = render_blackbox_yaml()
