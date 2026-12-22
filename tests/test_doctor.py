@@ -154,6 +154,30 @@ def main() -> int:
                 and any("SENTRY_AUTH_TOKEN" in s for s in bnc["errors"]["next_steps"]),
             )
             check("no credentials: no provider API calls made", len(state.calls) == calls_before)
+            svc_nc = next(s for s in rep_nc["services"] if s["name"] == "billing-api")
+            check(
+                "no credentials: achieved level stays None, level_if_verified tells it is only unverified (L3)",
+                svc_nc["achieved_level"] is None and svc_nc["level_if_verified"] == "L3",
+                f"{svc_nc['achieved_level']} / {svc_nc.get('level_if_verified')}",
+            )
+            txt_nc = run(["doctor", "--service", "billing-api"], tdir, env_nc).stdout
+            check("no credentials: text says the level is open only because of unverified items", "补齐凭据后最高可能 L3" in txt_nc, txt_nc[:300])
+            with tempfile.TemporaryDirectory(prefix="keel-doctor-worker-") as wd:
+                wdir = pathlib.Path(wd)
+                wstack = {
+                    "version": 1, "presets": ["minimal"],
+                    "providers": {"uptime": "betterstack", "errors": "sentry", "heartbeat": "betterstack", "notify": "feishu"},
+                    "services": [{"name": "cron-worker", "tier": "standard", "level": "L2", "heartbeats": [{"name": "tick", "max_age": "15m"}]}],
+                }
+                (wdir / "stack.yml").write_text(yaml.safe_dump(wstack), encoding="utf-8")
+                rep_w = json.loads(run(["doctor", "--json"], wdir, env_nc).stdout)
+                sw = rep_w["services"][0]
+                up = {c["capability"]: c for c in sw["capabilities"]}["uptime"]
+                check(
+                    "worker without probes: uptime really missing, so level_if_verified is None too; hint explains heartbeats do not replace probes",
+                    up["status"] == "missing" and sw["level_if_verified"] is None and any("心跳不能代替拨测" in n for n in up["next_steps"]),
+                    json.dumps(sw, ensure_ascii=False)[:400],
+                )
             p_off = run(["doctor", "--offline", "--json"], tdir, env)
             check("--offline never calls provider APIs even with credentials", json.loads(p_off.stdout)["offline"] is True and len(state.calls) == calls_before)
 

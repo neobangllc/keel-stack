@@ -159,6 +159,8 @@ What gets verified in v1:
 - **`notify: feishu`:** the route's webhook variable is set and is a Feishu bot URL. Actual delivery is checked with `keel-stack verify`.
 - **Not verified automatically:** whether Better Stack's own alerts reach Feishu (reported as a manual check).
 
+Without credentials every provider-backed capability is `unverified`, so the reached level is usually "none". The report then also gives `level_if_verified`: the level the service would reach if every unverified capability turned out connected. It tells "only credentials are missing" apart from "something is really not connected".
+
 ```bash
 keel-stack doctor                       # human-readable (Chinese)
 keel-stack doctor --json                # machine-readable
@@ -175,6 +177,8 @@ keel-stack doctor --fail-on missing     # CI gate: exit 1 if a capability requir
 | `notify: feishu` | Sends a test card via the shared notifier | Feishu accepted it (`code == 0`) | Seeing the card in the group |
 | `errors: sentry` | Sends a unique test error via the DSN (`SENTRY_DSN`, or looked up through the API) | Sentry ingested it (API); the new-issue rule fired and alert-relay delivered it to Feishu (relay `GET /verify/sentry/<event_id>`) | Seeing the card; resolving the test issue in Sentry |
 | `uptime: betterstack` | Checks that the monitors for the probes are `up`; opens a test incident and resolves it after `--hold` seconds | Monitor state; incident created and resolved | That the incident notification reached Feishu (Better Stack escalation policy) |
+
+Without `--yes` the plan is printed even when credentials or settings are missing. Each missing one is listed as ⛔ (what to set before `--yes`), and the dry-run still exits 0. With `--yes`, a missing prerequisite is a failure (exit 1). A service without `probes` has nothing to verify for `uptime`, so that capability is skipped.
 
 ```bash
 keel-stack verify                                   # plan only
@@ -198,5 +202,6 @@ keel-stack setup sentry-feishu --service web --apply    # make the changes
 
 **Behaviour:**
 - **Idempotent:** after `--apply`, re-running makes no changes.
-- **Blocked runs:** missing credentials, a missing `relay_url`, or a missing team are reported as *blocked* (exit 1), with the variable to set.
+- **Blocked runs:** missing credentials, a missing `relay_url`, or a missing team are reported as *blocked* (exit 1), with the variable to set. Missing credentials and a missing `relay_url` are reported together, and a dry-run still prints the rest of the plan.
+- **Shared projects:** services that point at the same Sentry project (`providers.errors.project`, for example several programs built from one repository) are wired once. The other services show "shared" and point at the first one.
 - **Token scopes:** `SENTRY_AUTH_TOKEN` needs `project:read`, `project:write`, `org:read`, plus `team:read` to create projects.

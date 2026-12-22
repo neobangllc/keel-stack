@@ -11,7 +11,10 @@ Without --yes it only prints the plan. With --yes it sends real test signals:
            incident is opened and resolved so its notifications fire.
 
 Steps that cannot be confirmed automatically are marked "manual" with what to
-look for. Credentials come from the environment only and are never printed.
+look for. In a dry-run, a missing credential or setting is marked "blocked"
+(what to set before --yes) and the rest of the plan is still printed; only with
+--yes does it count as a failure. Credentials come from the environment only and
+are never printed.
 """
 from __future__ import annotations
 
@@ -30,13 +33,13 @@ from .vendors import betterstack, feishu, sentry
 from .vendors.http import VendorError, request_json
 
 POLL_SECONDS = float(os.environ.get("KEEL_VERIFY_POLL_SECONDS", "2"))
-STEP_LABEL = {"ok": "✅", "failed": "❌", "manual": "👀 需人工确认", "planned": "📝 计划", "skipped": "➖ 跳过"}
+STEP_LABEL = {"ok": "✅", "failed": "❌", "manual": "👀 需人工确认", "planned": "📝 计划", "skipped": "➖ 跳过", "blocked": "⛔ 执行前需要"}
 
 
 @dataclass
 class Step:
     name: str
-    status: str  # ok | failed | manual | planned | skipped
+    status: str  # ok | failed | manual | planned | skipped | blocked (dry-run only: a prerequisite is missing)
     detail: str = ""
 
 
@@ -50,6 +53,15 @@ class CapVerify:
     @property
     def failed(self) -> bool:
         return any(s.status == "failed" for s in self.steps)
+
+    @property
+    def blocked(self) -> bool:
+        return any(s.status == "blocked" for s in self.steps)
+
+
+def _missing(res: CapVerify, yes: bool, name: str, detail: str) -> None:
+    """A prerequisite is missing: a failure with --yes; in a dry-run, a note on what to set first."""
+    res.steps.append(Step(name, "failed" if yes else "blocked", detail))
 
 
 def _poll(fn: Any, timeout: float) -> Any:
@@ -68,10 +80,11 @@ def verify_notify(svc: dict[str, Any], eff: dict[str, Any], res: CapVerify, yes:
     if res.provider != "feishu":
         res.steps.append(Step("通知渠道", "skipped", f"{res.provider or '未声明'}：第一版只端到端验证 feishu"))
         return
-    if not url:
-        res.steps.append(Step("飞书 webhook", "failed", f"{env_var} 未设置"))
-        return
     title = f"[keel-stack verify] {svc['name']} 通知测试 {marker}"
+    if not url:
+        _missing(res, yes, "飞书 webhook", f"{env_var} 未设置")
+        if yes:
+            return
     if not yes:
         res.steps.append(Step("发送测试卡片", "planned", f"向路由 {route}（{env_var}）发送：{title}"))
         return
@@ -125,12 +138,15 @@ def verify_errors(svc: dict[str, Any], res: CapVerify, yes: bool, marker: str, t
             res.steps.append(Step("获取 DSN", "failed", str(exc)))
             return
     if not dsn:
-        res.steps.append(Step("获取 DSN", "failed", "没有 SENTRY_DSN，也没有可用的 SENTRY_AUTH_TOKEN / SENTRY_ORG 去查"))
-        return
+        _missing(res, yes, "获取 DSN", "没有 SENTRY_DSN，也没有可用的 SENTRY_AUTH_TOKEN / SENTRY_ORG 去查")
+        if yes:
+            return
     message = f"keel-stack verify {svc['name']} {marker}"
     if not yes:
         res.steps.append(Step("发送测试错误", "planned", f"向 Sentry 项目 {slug} 发送一条错误：{message}"))
-        res.steps.append(Step("确认送达", "planned", "等待 Sentry 收到 → 新 issue 告警规则触发 → alert-relay 投递到飞书"))
+        sentry_check = "Sentry 收到" if client else "Sentry 收到（没有 SENTRY_AUTH_TOKEN / SENTRY_ORG，这一步要人工确认）"
+        relay_check = "alert-relay 投递到飞书" if relay else "投递到飞书（没有 providers.notify.relay_url，这一步要人工确认）"
+        res.steps.append(Step("确认送达", "planned", f"等待 {sentry_check} → 新 issue 告警规则触发 → {relay_check}"))
         return
     try:
         event_id = sentry.send_test_event(dsn, message, svc["name"])
@@ -163,9 +179,18 @@ def verify_uptime(svc: dict[str, Any], res: CapVerify, yes: bool, marker: str, h
     if res.provider != "betterstack":
         res.steps.append(Step("拨测", "skipped", f"{res.provider or '未声明'}：自建拨测请用 keel-stack notify-test 验证通知"))
         return
+    if not svc["probes"]:
+        res.steps.append(Step("拨测", "skipped", "没有声明探针地址（probes），没有可验证的监控"))
+        return
+    summary = f"keel-stack verify: {svc['name']} 测试事件 {marker}"
     base, token = betterstack.credentials()
     if not token:
-        res.steps.append(Step("Better Stack", "failed", "缺少 BETTERSTACK_API_TOKEN"))
+        _missing(res, yes, "Better Stack", "缺少 BETTERSTACK_API_TOKEN")
+        if yes:
+            return
+        for kind, url in sorted(svc["probes"].items()):
+            res.steps.append(Step(f"监控 {kind}", "planned", f"确认 {url} 有 Better Stack 监控且状态为 up"))
+        res.steps.append(Step("测试事件", "planned", f"在 Better Stack 开一个测试事件「{summary}」，{int(hold)} 秒后自动解决"))
         return
     client = betterstack.BetterStackClient(base, token)
     try:
@@ -176,7 +201,6 @@ def verify_uptime(svc: dict[str, Any], res: CapVerify, yes: bool, marker: str, h
                 res.steps.append(Step(f"监控 {kind}", "failed", f"{url} 没有监控"))
             else:
                 res.steps.append(Step(f"监控 {kind}", "ok" if state in ("up", "") else "failed", f"{url} 状态 {state or 'unknown'}"))
-        summary = f"keel-stack verify: {svc['name']} 测试事件 {marker}"
         if not yes:
             res.steps.append(Step("测试事件", "planned", f"在 Better Stack 开一个测试事件「{summary}」，{int(hold)} 秒后自动解决"))
             return
@@ -223,6 +247,7 @@ def run_verify(
         "marker": marker,
         "results": [{**asdict(r), "failed": r.failed} for r in results],
         "failed": any(r.failed for r in results),
+        "blocked": any(r.blocked for r in results),
     }
 
 
@@ -234,7 +259,13 @@ def render_text(report: dict[str, Any]) -> str:
         for s in r["steps"]:
             lines.append(f"  {STEP_LABEL[s['status']]} {s['name']}" + (f"：{s['detail']}" if s["detail"] else ""))
         lines.append("")
-    lines.append("结果：" + ("有失败的步骤" if report["failed"] else ("计划如上" if report["dry_run"] else "自动步骤全部通过，请完成 👀 标记的人工确认")))
+    if report["failed"]:
+        verdict = "有失败的步骤"
+    elif report["dry_run"]:
+        verdict = "计划如上" + ("；先补齐 ⛔ 标记的前提，再加 --yes 执行" if report.get("blocked") else "")
+    else:
+        verdict = "自动步骤全部通过，请完成 👀 标记的人工确认"
+    lines.append("结果：" + verdict)
     return "\n".join(lines)
 
 

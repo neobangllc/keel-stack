@@ -125,6 +125,49 @@ def main() -> int:
             p = run("--service", "billing-api")
             check("no relay_url -> blocked with the providers.notify.relay_url hint", p.returncode == 1 and "relay_url" in p.stdout)
 
+            writes = len(state.writes())
+            p = run("--service", "billing-api", "--json", e=env_nc)
+            acts = json.loads(p.stdout)["results"][0]["actions"]
+            st = [(a["name"], a["status"]) for a in acts]
+            check(
+                "no credentials AND no relay_url: both blockers reported at once, dry-run still shows the plan, exit 1",
+                p.returncode == 1 and st[:2] == [("Sentry 凭据", "blocked"), ("alert-relay 地址", "blocked")]
+                and [x for _, x in st[2:]] == ["planned", "planned", "planned"] and "SENTRY_AUTH_TOKEN" in acts[0]["detail"]
+                and "SENTRY_ORG" not in acts[0]["detail"],
+                json.dumps(st, ensure_ascii=False),
+            )
+            p = run("--service", "billing-api", "--apply", "--json", e=env_nc)
+            acts = json.loads(p.stdout)["results"][0]["actions"]
+            check(
+                "blocked --apply: only the blockers, no plan, nothing written",
+                p.returncode == 1 and [a["status"] for a in acts] == ["blocked", "blocked"] and len(state.writes()) == writes,
+                p.stdout[:400],
+            )
+            stack["providers"]["notify"]["relay_url"] = RELAY
+
+            # Several services sharing one Sentry project (one repo, several programs) are wired once.
+            shared = {
+                "version": 1, "presets": ["minimal"],
+                "providers": {"errors": {"provider": "sentry", "project": "mono"}, "notify": {"provider": "feishu", "relay_url": RELAY}},
+                "services": [{"name": n, "tier": "standard"} for n in ("api", "worker-a", "worker-b")],
+            }
+            state.add_project("mono", "21")
+            (tdir / "stack.yml").write_text(yaml.safe_dump(shared), encoding="utf-8")
+            p = run("--json")
+            rep = json.loads(p.stdout)
+            kinds = {r["service"]: [a["status"] for a in r["actions"]] for r in rep["results"]}
+            check(
+                "shared project: planned once for the first service, the others say 'shared' and are not failures",
+                p.returncode == 0 and "planned" in kinds["api"] and kinds["worker-a"] == ["shared"] and kinds["worker-b"] == ["shared"],
+                json.dumps(kinds),
+            )
+            writes = len(state.writes())
+            run("--apply")
+            check("shared project --apply: webhook enabled once (2 calls) + one rule, not three times", len(state.sentry_rules["mono"]) == 1 and len(state.writes()) - writes == 3, str(state.writes()[writes:]))
+            p = run("--service", "worker-b", "--json")
+            check("--service on a sharing service wires it directly (already done -> exists)", all(a["status"] == "exists" for a in json.loads(p.stdout)["results"][0]["actions"]), p.stdout[:400])
+            (tdir / "stack.yml").write_text(yaml.safe_dump(stack), encoding="utf-8")
+
             outs = dry.stdout + p.stdout + again.stdout + run("--apply").stdout
             check("credentials and the relay token are never printed", mv.SENTRY_TOKEN not in outs and RELAY_TOKEN not in outs)
             check("human output is Chinese with a dry-run hint", "dry-run" in run().stdout)
