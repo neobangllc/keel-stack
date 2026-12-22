@@ -25,7 +25,7 @@ Presets are applied in order before explicit overrides in `stack.yml`:
 
 - **`version`**: Must be `1`.
 - **`name`**: Project identifier (used as Docker Compose project name).
-- **`presets`**: List of built-in presets to compose.
+- **`presets`**: List of built-in presets to compose. Leave it out (or write `presets: []`) and declare `providers:` without any self-hosted slot (`metrics`, `traces`, `logs`, `errors`, `probes`, `grafana`, `otel`, `collectors`, `ingress`) to run in **hosted-only mode**: `keel-stack sync` then renders only alert-relay (its Compose service, config and build context) and the health catalog. A stack.yml with neither `presets` nor `providers` still defaults to `minimal`.
 - **`network`**:
   - `bind_address` (default `127.0.0.1`): Host interface for local ports. Setting `0.0.0.0` without Caddy is flagged by `keel-stack check`.
   - `docker_network` (default `keel-stack-net`) & `external_network` (default `false`).

@@ -9,7 +9,14 @@ All notable changes to `keel-stack` are documented in this file.
 - **Alert routes by tier.** By default, critical services alert on `p0_prod`, and standard and best-effort services on `p1_ops`. Override with `providers.notify.tier_routes` in `stack.yml`, or per service with `providers.notify.route` / `alert_route`.
 - **Shared Sentry projects told apart by a tag.** Set `providers.errors.tag_key` (for example `server_name`); `tag_value` defaults to the service name. doctor checks for events with that tag, and setup creates one new-issue rule per service, filtered on it.
 
+- **Hosted-only mode.** A `stack.yml` that declares `providers:` and no `presets` or self-hosted slots (or says `presets: []`) renders only alert-relay: its Compose service, config and build context, plus the health catalog.
+- alert-relay names the service behind a Sentry alert from the project's tag (`tag_key`), or from the project when only one service uses it, and routes it by that service's tier.
+
+### Fixed
+- `ALERT_RELAY_WEBHOOK_TOKEN` is passed to alert-relay in the generated Compose. Self-hosted Alertmanager (bearer token from a file written at container start) and Grafana (`?token=` expanded from its environment) send it too, so setting the token no longer breaks self-hosted alerts.
+
 ### Changed
+- `presets: []` now means hosted-only mode (it used to render the default stack without presets).
 - Services without an explicit route used to alert on `p0_prod`. Standard and best-effort services now use `p1_ops` (`ALERT_WEBHOOK_P1_OPS`, falling back to `ALERT_WEBHOOK_URL`). Set `providers.notify.route: p0_prod` in `stack.yml` to keep the old behaviour.
 - doctor's hints: the Sentry token hint lists `team:read` (needed to create projects) and mentions `providers.errors.organization` as an alternative to `SENTRY_ORG`. Columns stay aligned with Chinese text.
 

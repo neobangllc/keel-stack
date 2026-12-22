@@ -323,9 +323,8 @@ def _run_live_smoke(eff: dict[str, Any]) -> list[str]:
     errs: list[str] = []
     bind = "127.0.0.1" if eff["network"]["bind_address"] == "0.0.0.0" else eff["network"]["bind_address"]
 
-    checks: list[tuple[str, str]] = [
-        ("otel-collector health", f"http://{bind}:13133/"),
-    ]
+    hosted = eff.get("mode") == "hosted"
+    checks: list[tuple[str, str]] = [] if hosted else [("otel-collector health", f"http://{bind}:13133/")]
     if eff["metrics"]["provider"] == "victoriametrics":
         checks.append(("victoriametrics health", f"http://{bind}:{eff['metrics']['port']}/health"))
         checks.append(("victoriametrics promql", f"http://{bind}:{eff['metrics']['port']}/api/v1/query?query=up"))
@@ -350,6 +349,8 @@ def _run_live_smoke(eff: dict[str, Any]) -> list[str]:
                     print(f"  [live ok] {label} -> HTTP {resp.getcode()}")
         except Exception as exc:
             errs.append(f"live: {label} ({url}) failed: {exc}")
+    if hosted:
+        return errs  # hosted-only: alert-relay is the only container
 
     # Inject a lightweight OTLP JSON metric smoke point into OTel Collector HTTP endpoint
     otlp_url = f"http://{bind}:{eff['otel']['http_port']}/v1/metrics"

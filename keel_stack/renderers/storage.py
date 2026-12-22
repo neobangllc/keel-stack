@@ -106,7 +106,7 @@ def render_tempo_yaml(eff: dict[str, Any]) -> str:
     return header + yaml.safe_dump(doc, sort_keys=False, allow_unicode=False)
 
 
-def render_alert_relay_config_json(eff: dict[str, Any]) -> str:
+def render_alert_relay_config_json(eff: dict[str, Any], health_services: list[dict[str, Any]] | None = None) -> str:
     notify = eff["notify"]
     service_runbooks = {
         str(svc["name"]): str(svc.get("runbook_url") or "")
@@ -117,6 +117,25 @@ def render_alert_relay_config_json(eff: dict[str, Any]) -> str:
         str(svc["name"]): str(svc.get("alert_route") or "p0_prod")
         for svc in (eff.get("services") or [])
     }
+    # Managed services (health contract): route by tier / declaration, and tell the
+    # relay how to find the service behind a Sentry alert.
+    sentry_service_tags: dict[str, str] = {}
+    project_services: dict[str, list[str]] = {}
+    for hs in health_services or []:
+        name = str(hs["name"])
+        route = str(((hs.get("providers") or {}).get("notify") or {}).get("route") or "")
+        if route:
+            service_routes[name] = route
+        if hs.get("runbook"):
+            service_runbooks[name] = str(hs["runbook"])
+        errors = (hs.get("providers") or {}).get("errors") or {}
+        if errors.get("provider") == "sentry":
+            project = str(errors.get("project") or name)
+            project_services.setdefault(project, []).append(name)
+            if errors.get("tag_key"):
+                sentry_service_tags[project] = str(errors["tag_key"])
+    # A project used by exactly one service names that service even without a tag.
+    sentry_project_services = {p: names[0] for p, names in project_services.items() if len(names) == 1}
     cfg = {
         "stack_name": eff["name"],
         "provider": notify["provider"],
@@ -126,7 +145,9 @@ def render_alert_relay_config_json(eff: dict[str, Any]) -> str:
         "default_runbook_url": str(notify.get("default_runbook_url") or ""),
         "service_runbooks": service_runbooks,
         "service_routes": service_routes,
-        "public_grafana_url": str(eff["network"]["public_grafana_url"]),
+        "sentry_service_tags": dict(sorted(sentry_service_tags.items())),
+        "sentry_project_services": dict(sorted(sentry_project_services.items())),
+        "public_grafana_url": "" if eff.get("mode") == "hosted" else str(eff["network"]["public_grafana_url"]),
         "has_loki": eff["logs"]["provider"] == "loki",
         "has_tempo": eff["traces"]["provider"] == "tempo",
         "deadman": {

@@ -506,6 +506,8 @@ def render_alertmanager_yaml(eff: dict[str, Any]) -> str:
                     "url": relay_url,
                     "send_resolved": True,
                     "max_alerts": 20,
+                    # Written from ALERT_RELAY_WEBHOOK_TOKEN when the container starts (renderers/compose.py).
+                    "http_config": {"authorization": {"type": "Bearer", "credentials_file": "/tmp/alert-relay-token"}},
                 }
             ],
         }

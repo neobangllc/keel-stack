@@ -37,8 +37,9 @@ def render_all(eff: dict[str, Any], base_dir: pathlib.Path) -> tuple[dict[str, s
     """
     files: dict[str, str] = {}
 
-    # 1. OTel Collector config (always generated)
-    files["otel/otel-collector.yaml"] = render_otel_collector_yaml(eff)
+    # 1. OTel Collector config (self-hosted stack only; hosted-only mode renders just alert-relay)
+    if eff.get("mode") != "hosted":
+        files["otel/otel-collector.yaml"] = render_otel_collector_yaml(eff)
 
     # 2. Metrics, scrape, alert rules, alertmanager
     m_prov = eff["metrics"]["provider"]
@@ -77,7 +78,7 @@ def render_all(eff: dict[str, Any], base_dir: pathlib.Path) -> tuple[dict[str, s
     # `keel-stack notify-test` run the exact same delivery code.
     alert_relay_context = "./alert-relay-src"
     if eff["notify"]["provider"] != "alertmanager":
-        files["alert-relay/config.json"] = render_alert_relay_config_json(eff)
+        files["alert-relay/config.json"] = render_alert_relay_config_json(eff, health_services)
         for fname in ("Dockerfile", "app.py"):
             src = ALERT_RELAY_SRC_DIR / fname
             if src.is_file():
