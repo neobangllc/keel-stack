@@ -1,0 +1,19 @@
+# Generated runtime configurations (regenerated via `keel-stack sync`)
+generated/
+
+# Local secrets
+.env
+.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp

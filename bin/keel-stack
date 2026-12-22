@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+export PYTHONPATH="${ROOT_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
+
+if python3 -c "import yaml" >/dev/null 2>&1; then
+  exec python3 -m keel_stack "$@"
+elif command -v uv >/dev/null 2>&1; then
+  exec uv run --no-project --with pyyaml --with jsonschema -- python3 -m keel_stack "$@"
+else
+  echo "error: python3 requires PyYAML (install via 'pip install pyyaml jsonschema' or install 'uv')" >&2
+  exit 1
+fi
