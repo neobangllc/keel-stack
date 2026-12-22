@@ -178,7 +178,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "collectors": {
         "cadvisor": True,
-        "node_exporter": True,
         "postgres": False,
         "redis": False,
         "cron_heartbeat": False,
@@ -204,7 +203,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "errors": {"provider": "none"},
         "probes": {"provider": "blackbox"},
         "notify": {"provider": "feishu"},
-        "collectors": {"cadvisor": True, "node_exporter": True},
+        "collectors": {"cadvisor": True},
     },
     "full-oss": {
         "grafana": {"enabled": True},
@@ -214,7 +213,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "errors": {"provider": "glitchtip"},
         "probes": {"provider": "blackbox"},
         "notify": {"provider": "feishu"},
-        "collectors": {"cadvisor": True, "node_exporter": True},
+        "collectors": {"cadvisor": True},
     },
     "cloud-hybrid": {
         "grafana": {"enabled": True},
@@ -233,7 +232,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "errors": {"provider": "sentry-saas"},
         "probes": {"provider": "blackbox"},
         "notify": {"provider": "feishu"},
-        "collectors": {"cadvisor": True, "node_exporter": True},
+        "collectors": {"cadvisor": True},
     },
     "saas-pg-redis": {
         "collectors": {
@@ -570,6 +569,15 @@ def validate_semantics(
         prov = eff[slot]["provider"]
         if prov == "otlp-external" and not eff[slot].get("external_endpoint"):
             errors.append(f"config: {slot}.provider=otlp-external requires {slot}.external_endpoint")
+    # Host/server monitoring is out of scope (service health only). The key is still
+    # accepted so old stack.yml files validate, but it no longer renders anything.
+    if (eff.get("collectors") or {}).get("node_exporter"):
+        warnings.append(
+            "deprecated: collectors.node_exporter is ignored; keel-stack monitors service health, not hosts. "
+            "Remove it from stack.yml, or run node_exporter yourself via extensions.extra_compose_files + "
+            "extensions.extra_scrape_configs (and your own extensions.extra_alert_rules_dirs)."
+        )
+
     # aws-amp has no usable default: the remote_write URL embeds the workspace ID.
     # Warn (never error, even with --strict) so existing configs keep rendering,
     # but the placeholder no longer ships silently.

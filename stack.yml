@@ -3,8 +3,8 @@ version: 1
 name: keel-stack
 
 # Available presets:
-#   minimal         - 2C4G single-host OSS stack (OTel + VictoriaMetrics + vmalert + Loki + Grafana + cAdvisor + node_exporter + Blackbox + Feishu Alert Relay)
-#   full-oss        - 4C8G full OSS stack (minimal + Tempo + GlitchTip)
+#   minimal         - Smallest local OSS stack (OTel + VictoriaMetrics + vmalert + Loki + Grafana + cAdvisor + Blackbox + Feishu Alert Relay)
+#   full-oss        - Full local OSS stack (minimal + Tempo + GlitchTip)
 #   cloud-hybrid    - Local OTel Collector (cardinality guard + PII scrub + tail sampling) forwarding to external cloud/SaaS backends
 #   saas-pg-redis   - Adds postgres_exporter, redis_exporter, and cron/worker heartbeat alerting
 #   secure-ingress  - Adds Caddy reverse proxy with automatic HTTPS + Bearer token auth for OTLP & PromQL

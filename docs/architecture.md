@@ -61,7 +61,7 @@ SaaS Services (Go / Node / Python / Any OTel SDK)
 3. **100% GitOps Provisioning**:
    - Datasources, dashboards, alert rules, Alertmanager inhibition, and Caddy routing are generated deterministically into `generated/` by `keel-stack sync`.
 4. **Anti-Fatigue Alert Governance**:
-   - Root-cause inhibition silences container alerts when the host is down and silences service HTTP 5xx/latency alerts when the container is OOMKilled or crash-looping.
+   - Root-cause inhibition silences a service's HTTP 5xx/latency alerts while its container is OOMKilled or crash-looping, and a probe's latency alert while that probe is down. Host/server monitoring is intentionally out of scope.
    - Alerts route cleanly by tier (`P0` → `p0_prod`, `P1` → `p1_ops`, `P2` → grouped low-frequency).
 5. **Security & Bidirectional Dead-Man's-Switch**:
    - Internal ports bind to `127.0.0.1` by default inside an isolated Docker network (`keel-stack-net`).

@@ -93,14 +93,6 @@ def _build_scrape_configs(eff: dict[str, Any]) -> list[dict[str, Any]]:
             }
         )
 
-    if collectors.get("node_exporter"):
-        scrapes.append(
-            {
-                "job_name": "node_exporter",
-                "static_configs": [{"targets": ["node-exporter:9100"]}],
-            }
-        )
-
     if collectors.get("cadvisor"):
         scrapes.append(
             {
@@ -245,7 +237,7 @@ def render_alert_rules_yaml(eff: dict[str, Any], base_dir: pathlib.Path) -> tupl
 
     groups: list[dict[str, Any]] = []
 
-    # 1. Self-health & host rules
+    # 1. keel-stack self-health rules
     self_rules: list[dict[str, Any]] = [
         {
             "alert": "KeelStackOtelCollectorDown",
@@ -282,48 +274,6 @@ def render_alert_rules_yaml(eff: dict[str, Any], base_dir: pathlib.Path) -> tupl
             },
         },
     ]
-
-    if collectors.get("node_exporter"):
-        self_rules.extend(
-            [
-                {
-                    "alert": "KeelStackHostDown",
-                    "expr": 'up{job="node_exporter"} == 0',
-                    "for": "1m",
-                    "labels": {"severity": "P0", "route": "p0_prod", "scope": "host"},
-                    "annotations": {
-                        "summary": "Host node_exporter down ({{ $labels.instance }})",
-                        "description": "Host {{ $labels.instance }} has been unreachable for 1m.",
-                    },
-                },
-                {
-                    "alert": "KeelStackHostDiskWarning",
-                    "expr": (
-                        '100 * (1 - (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"} '
-                        '/ clamp_min(node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}, 1))) > 80'
-                    ),
-                    "for": "5m",
-                    "labels": {"severity": "P1", "route": "p1_ops", "scope": "host"},
-                    "annotations": {
-                        "summary": "Host disk usage > 80% on {{ $labels.mountpoint }}",
-                        "description": "Filesystem {{ $labels.mountpoint }} on {{ $labels.instance }} exceeded 80% utilization.",
-                    },
-                },
-                {
-                    "alert": "KeelStackHostDiskCritical",
-                    "expr": (
-                        '100 * (1 - (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"} '
-                        '/ clamp_min(node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}, 1))) > 90'
-                    ),
-                    "for": "2m",
-                    "labels": {"severity": "P0", "route": "p0_prod", "scope": "host"},
-                    "annotations": {
-                        "summary": "Host disk usage > 90% on {{ $labels.mountpoint }}",
-                        "description": "Filesystem {{ $labels.mountpoint }} on {{ $labels.instance }} exceeded 90% utilization.",
-                    },
-                },
-            ]
-        )
 
     groups.append({"name": "keel-stack-self-health", "rules": self_rules})
 
@@ -610,11 +560,6 @@ def render_alertmanager_yaml(eff: dict[str, Any]) -> str:
         },
         # Anti-fatigue root-cause inhibition rules
         "inhibit_rules": [
-            {
-                "source_matchers": ['alertname="KeelStackHostDown"'],
-                "target_matchers": ['scope=~"container|host"', 'alertname!="KeelStackHostDown"'],
-                "equal": ["instance"],
-            },
             {
                 "source_matchers": ['alertname=~"KeelStackContainerOOMKilled|KeelStackContainerCrashLooping"'],
                 "target_matchers": ['alertname=~"KeelServiceHighErrorRate|KeelServiceHighLatencyP95"'],

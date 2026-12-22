@@ -2,6 +2,25 @@
 
 All notable changes to `keel-stack` are documented in this file.
 
+## [Unreleased]
+
+### Removed (behaviour change)
+- **Host/server monitoring is out of scope.** keel-stack models service health only.
+  - `node_exporter` is no longer rendered by any preset. The `collectors.node_exporter` key is deprecated and ignored.
+  - The `KeelStackHostDown`, `KeelStackHostDiskWarning` and `KeelStackHostDiskCritical` alerts are gone, along with the `KeelStackHostDown` inhibition rule.
+  - Dashboard 02 is now `02 - Service Container Runtime`: the host CPU, memory and root-filesystem panels are removed, and the container panels are unchanged. Its uid `keel-container-health` is unchanged.
+  - Presets are no longer described by machine size (`2C4G` / `4C8G`).
+
+### Migration
+- **No action needed** to keep a stack running. Existing `stack.yml` files still validate.
+- **If you set `collectors.node_exporter: true`:** the key is ignored, and `keel-stack sync` / `check` print a deprecation warning. Delete the key to silence the warning.
+- **After upgrading,** `keel-stack sync && keel-stack up` stops rendering the `node-exporter` service. Remove the leftover container with `docker compose -f generated/docker-compose.yml up -d --remove-orphans`.
+- **If you still want host monitoring,** run it yourself, outside keel-stack's contract:
+  - add a `node-exporter` service via `extensions.extra_compose_files`
+  - scrape it via `extensions.extra_scrape_configs`
+  - put host alert rules in `extensions.extra_alert_rules_dirs`
+- **Silences, routes or dashboards** that referenced `KeelStackHost*` alert names or the host panels can be deleted.
+
 ## [0.1.0] - 2026-12-22
 
 ### Added

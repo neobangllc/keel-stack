@@ -16,7 +16,7 @@ version: 1
 name: my-saas-obs
 
 presets:
-  - full-oss        # 4C8G: OTel + VictoriaMetrics + vmalert + Loki + Tempo + GlitchTip + Grafana + Blackbox + Feishu Relay
+  - full-oss        # full local OSS stack: OTel + VictoriaMetrics + vmalert + Loki + Tempo + GlitchTip + Grafana + Blackbox + Feishu Relay
   - saas-pg-redis   # + postgres_exporter, redis_exporter, cron/worker heartbeat alerts
   - secure-ingress  # + Caddy auto HTTPS + Bearer token auth for OTLP & PromQL
 
@@ -76,7 +76,7 @@ SaaS Apps ──OTLP──► [Caddy TLS+Auth] ──► OTel Collector (memory_
 1. **OTel Pipeline Hardening**: `memory_limiter` first in every pipeline; automatic high-cardinality attribute stripping (`tenant_id`, `user_id`, `request_id`, `trace_id`, `session_id`, `email`, `raw_url`) on Metrics only (preserved on Traces/Logs); PII redaction on Traces/Logs; intelligent Tail Sampling (100% errors/5xx & slow `>= 1000ms`, 10% normal).
 2. **Hard Resource & Disk Caps**: Every generated service enforces `restart: unless-stopped`, `mem_limit`, `json-file` log rotation (`20m × 3`), real `healthcheck`, and explicit storage retention (`30d` metrics / `14d` logs + compactor / `7d` traces).
 3. **100% GitOps Provisioning**: Zero manual Grafana clicking — rebuild a full host in 5 minutes from `stack.yml`.
-4. **Anti-Fatigue Alerting**: Tiered `P0`/`P1`/`P2` routing, root-cause inhibition rules (host down silences containers; container OOM/crashloop silences service HTTP alerts), and Feishu cards with clickable **5-minute Grafana / Loki / Tempo + Runbook** deep links.
+4. **Anti-Fatigue Alerting**: Tiered `P0`/`P1`/`P2` routing, root-cause inhibition rules (a service container OOM/crashloop silences that service's HTTP alerts; a down probe silences its latency alert), and Feishu cards with clickable **5-minute Grafana / Loki / Tempo + Runbook** deep links.
 5. **Security & Dead-Man's-Switch**: `127.0.0.1` binding by default, Caddy Bearer token auth, `keel-stack check` catches public unauthenticated exposure, plus bidirectional Dead-Man's-Switch (`/healthz` + optional outbound heartbeat).
 
 ## 15-Minute SaaS Onboarding
