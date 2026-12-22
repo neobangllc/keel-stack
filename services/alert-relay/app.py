@@ -9,21 +9,28 @@ Also provides bidirectional Dead-Man's-Switch (/healthz + optional outbound ping
 """
 from __future__ import annotations
 
-import base64
 import datetime
-import hashlib
 import hmac
 import http.server
 import json
 import os
+import pathlib
 import signal
 import sys
 import threading
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
+
+# Payload building, receipt validation and retry/fallback delivery live in one
+# place, keel_stack/notify.py, shared with `keel-stack notify-test`.
+# `keel-stack sync` copies it next to this file as keel_notify.py for the image.
+try:
+    import keel_notify as notify  # container / rendered build context
+except ImportError:  # running from a repo checkout (tests, local dev)
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+    from keel_stack import notify
 
 START_TIME = time.time()
 METRICS_LOCK = threading.Lock()
@@ -71,19 +78,6 @@ def load_config() -> dict[str, Any]:
     return base
 
 
-def sign_feishu(payload: dict[str, Any], sign_secret: str) -> dict[str, Any]:
-    out = dict(payload)
-    secret = (sign_secret or "").strip()
-    if not secret:
-        return out
-    ts = str(int(time.time()))
-    sig_key = f"{ts}\n{secret}".encode("utf-8")
-    sig = base64.b64encode(hmac.new(sig_key, b"", digestmod=hashlib.sha256).digest()).decode("utf-8")
-    out["timestamp"] = ts
-    out["sign"] = sig
-    return out
-
-
 def parse_iso_timestamp(ts_str: str) -> float:
     if not ts_str or ts_str.startswith("0001-01-01"):
         return time.time()
@@ -96,67 +90,6 @@ def parse_iso_timestamp(ts_str: str) -> float:
         return time.time()
 
 
-def build_observability_links(
-    grafana_url: str,
-    service: str = "",
-    trace_id: str = "",
-    center_ts: float | None = None,
-    window_minutes: int = 5,
-    runbook_url: str = "",
-    has_loki: bool = True,
-    has_tempo: bool = False,
-) -> dict[str, str]:
-    base = (grafana_url or "http://127.0.0.1:3000").strip().rstrip("/")
-    now_s = time.time() if center_ts is None else float(center_ts)
-    from_ms = int((now_s - window_minutes * 60) * 1000)
-    to_ms = int((now_s + window_minutes * 60) * 1000)
-
-    links: dict[str, str] = {}
-    dash_params = {"from": str(from_ms), "to": str(to_ms)}
-    if service:
-        dash_params["var-service"] = service
-    links["grafana"] = f"{base}/d/keel-saas-overview/saas-service-overview?{urllib.parse.urlencode(dash_params)}"
-
-    if has_loki:
-        if trace_id:
-            expr = f'{{service_name=~".+"}} |= "{trace_id}"'
-        elif service:
-            expr = f'{{service_name="{service}"}}'
-        else:
-            expr = '{job=~".+"}'
-        left = json.dumps(
-            {
-                "datasource": "Loki",
-                "queries": [{"refId": "A", "expr": expr}],
-                "range": {"from": str(from_ms), "to": str(to_ms)},
-            },
-            separators=(",", ":"),
-        )
-        links["loki"] = f"{base}/explore?{urllib.parse.urlencode({'orgId': '1', 'left': left})}"
-
-    if has_tempo:
-        if trace_id:
-            q: dict[str, Any] = {"refId": "A", "queryType": "traceql", "query": trace_id}
-        elif service:
-            q = {"refId": "A", "queryType": "traceql", "query": f'{{resource.service.name="{service}"}}'}
-        else:
-            q = {"refId": "A", "queryType": "traceql", "query": "{status=error}"}
-        left = json.dumps(
-            {
-                "datasource": "Tempo",
-                "queries": [q],
-                "range": {"from": str(from_ms), "to": str(to_ms)},
-            },
-            separators=(",", ":"),
-        )
-        links["tempo"] = f"{base}/explore?{urllib.parse.urlencode({'orgId': '1', 'left': left})}"
-
-    if runbook_url:
-        links["runbook"] = runbook_url.strip()
-
-    return links
-
-
 def normalize_severity(raw: str) -> str:
     val = (raw or "").strip().upper()
     if val in ("P0", "CRITICAL", "PAGE"):
@@ -164,140 +97,6 @@ def normalize_severity(raw: str) -> str:
     if val in ("P1", "WARNING", "WARN", "HIGH"):
         return "P1"
     return "P2"
-
-
-def severity_color(severity: str, status: str) -> str:
-    if status.lower() == "resolved":
-        return "green"
-    if severity == "P0":
-        return "red"
-    if severity == "P1":
-        return "orange"
-    return "blue"
-
-
-def build_payload(
-    provider: str,
-    title: str,
-    message: str,
-    severity: str,
-    status: str,
-    color: str,
-    sign_secret: str,
-    links: dict[str, str],
-    meta: dict[str, Any],
-    routing_key: str = "",
-) -> dict[str, Any]:
-    prov = provider.strip().lower()
-    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    link_parts: list[str] = []
-    if links.get("grafana"):
-        link_parts.append(f"[Grafana 5m现场]({links['grafana']})")
-    if links.get("loki"):
-        link_parts.append(f"[Loki 日志]({links['loki']})")
-    if links.get("tempo"):
-        link_parts.append(f"[Tempo 链路]({links['tempo']})")
-    if links.get("runbook"):
-        link_parts.append(f"[Runbook]({links['runbook']})")
-    full_msg = f"{message}\n\n**快速排查**: {' | '.join(link_parts)}" if link_parts else message
-
-    if prov == "feishu":
-        elements: list[dict[str, Any]] = [{"tag": "markdown", "content": full_msg}]
-        btn_labels = {"grafana": "Grafana 现场", "loki": "Loki 日志", "tempo": "Tempo 链路", "runbook": "Runbook"}
-        actions = [
-            {
-                "tag": "button",
-                "text": {"tag": "plain_text", "content": btn_labels[k]},
-                "type": "primary" if k == "grafana" else "default",
-                "url": links[k],
-            }
-            for k in ("grafana", "loki", "tempo", "runbook")
-            if links.get(k)
-        ]
-        if actions:
-            elements.append({"tag": "action", "actions": actions})
-        return sign_feishu(
-            {
-                "msg_type": "interactive",
-                "card": {
-                    "config": {"wide_screen_mode": True},
-                    "header": {
-                        "title": {"tag": "plain_text", "content": title},
-                        "template": color,
-                    },
-                    "elements": elements,
-                },
-            },
-            sign_secret,
-        )
-
-    if prov == "slack":
-        return {
-            "text": f"{title}\n{full_msg}",
-            "blocks": [
-                {"type": "header", "text": {"type": "plain_text", "text": title[:150]}},
-                {"type": "section", "text": {"type": "mrkdwn", "text": full_msg}},
-            ],
-        }
-
-    if prov == "pagerduty":
-        pd_sev = "critical" if severity == "P0" else ("warning" if severity == "P1" else "info")
-        return {
-            "routing_key": routing_key,
-            "event_action": "resolve" if status == "resolved" else "trigger",
-            "dedup_key": str(meta.get("dedup_key") or f"keel-stack-{title[:64]}"),
-            "payload": {
-                "summary": title[:1024],
-                "source": str(meta.get("service") or "keel-stack"),
-                "severity": pd_sev,
-                "timestamp": now_iso,
-                "custom_details": {"message": message, "links": links, **meta},
-            },
-        }
-
-    return {
-        "event": f"alert.{status}",
-        "severity": severity,
-        "title": title,
-        "message": message,
-        "links": links,
-        "meta": meta,
-        "timestamp": now_iso,
-    }
-
-
-def validate_receipt(provider: str, status: int, body: str) -> tuple[bool, bool, str]:
-    prov = provider.strip().lower()
-    if status == 429 or status >= 500:
-        return False, True, f"HTTP {status}: {body[:200]}"
-    if status < 200 or status >= 300:
-        return False, False, f"HTTP {status}: {body[:200]}"
-    if prov == "feishu":
-        try:
-            parsed = json.loads(body) if body.strip() else {}
-        except json.JSONDecodeError:
-            return False, True, f"Feishu non-JSON on HTTP {status}: {body[:200]}"
-        if not isinstance(parsed, dict):
-            return False, True, f"Feishu unexpected JSON on HTTP {status}: {body[:200]}"
-        code = parsed.get("code")
-        status_code = parsed.get("StatusCode")
-        if code == 0 or status_code == 0:
-            return True, False, f"HTTP {status} (feishu ok)"
-        err_code = code if code is not None else status_code
-        msg = parsed.get("msg") or parsed.get("StatusMessage") or body[:200]
-        return False, True, f"Feishu error code={err_code}: {msg}"
-    if prov == "slack":
-        stripped = body.strip()
-        if stripped.startswith("{"):
-            try:
-                parsed = json.loads(stripped)
-                if isinstance(parsed, dict) and parsed.get("ok") is False:
-                    return False, True, f"Slack error: {parsed.get('error', stripped[:200])}"
-            except json.JSONDecodeError:
-                pass
-        return True, False, f"HTTP {status} (slack ok)"
-    return True, False, f"HTTP {status}"
 
 
 def deliver_reliable(
@@ -310,103 +109,32 @@ def deliver_reliable(
     links: dict[str, str],
     meta: dict[str, Any],
 ) -> dict[str, Any]:
-    provider = str(cfg.get("provider") or "feishu").lower()
     routes = cfg.get("routes") or DEFAULT_ROUTES
     env_var = routes.get(route_name, "")
     primary = (os.environ.get(env_var, "").strip() if env_var else "") or os.environ.get("ALERT_WEBHOOK_URL", "").strip()
-    fallback = os.environ.get("ALERT_WEBHOOK_FALLBACK", "").strip()
-    sign_secret = os.environ.get("FEISHU_SIGN_SECRET", "").strip()
-    routing_key = os.environ.get("PAGERDUTY_ROUTING_KEY", "").strip()
-    retries = max(1, int(cfg.get("retries", 3)))
-    retry_delay = max(0.0, float(cfg.get("retry_delay_seconds", 2.0)))
-    color = severity_color(severity, status)
-
-    if not primary and not fallback:
-        return {"delivered": False, "attempts": 0, "used_fallback": False, "detail": "no webhook configured"}
-
-    def post_one(url: str, card_title: str, card_message: str) -> tuple[bool, int, str]:
-        last_detail = ""
-        for attempt in range(1, retries + 1):
-            payload = build_payload(
-                provider=provider,
-                title=card_title,
-                message=card_message,
-                severity=severity,
-                status=status,
-                color=color,
-                sign_secret=sign_secret,
-                links=links,
-                meta=meta,
-                routing_key=routing_key,
-            )
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json", "User-Agent": "keel-stack-alert-relay/1"},
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    http_status = resp.getcode()
-                    body = resp.read().decode("utf-8", errors="replace")
-            except urllib.error.HTTPError as exc:
-                http_status = exc.code
-                body = exc.read().decode("utf-8", errors="replace")
-            except Exception as exc:
-                last_detail = f"network error: {exc}"
-                if attempt < retries and retry_delay > 0:
-                    time.sleep(retry_delay * (2 ** (attempt - 1)))
-                continue
-
-            ok, retryable, detail = validate_receipt(provider, http_status, body)
-            if ok:
-                return True, attempt, detail
-            last_detail = detail
-            if retryable and attempt < retries:
-                if retry_delay > 0:
-                    time.sleep(retry_delay * (2 ** (attempt - 1)))
-            elif not retryable:
-                return False, attempt, last_detail
-        return False, retries, last_detail
-
-    total_attempts = 0
-    delivered = False
-    used_fallback = False
-    final_detail = ""
-
-    if primary:
-        ok, attempts, detail = post_one(primary, title, message)
-        total_attempts += attempts
-        if ok:
-            delivered = True
-            final_detail = detail
-        else:
-            final_detail = f"primary failed ({detail})"
-
-    if not delivered and fallback:
-        used_fallback = True
-        fb_title = f"[FALLBACK] {title}" if primary else title
-        fb_msg = f"{message}\n\n_Primary channel error: {final_detail}_" if primary else message
-        ok, attempts, detail = post_one(fallback, fb_title, fb_msg)
-        total_attempts += attempts
-        if ok:
-            delivered = True
-            final_detail = f"delivered via fallback ({detail})"
-        else:
-            final_detail = f"{final_detail}; fallback failed ({detail})" if primary else f"fallback failed ({detail})"
-
-    with METRICS_LOCK:
-        key = (route_name, severity, "delivered" if delivered else "failed")
-        DELIVERY_COUNTS[key] = DELIVERY_COUNTS.get(key, 0) + 1
-
-    return {
-        "delivered": delivered,
-        "attempts": total_attempts,
-        "used_fallback": used_fallback,
-        "detail": final_detail,
-        "route": route_name,
-        "severity": severity,
-    }
+    res = notify.send_reliable(
+        provider=str(cfg.get("provider") or "feishu"),
+        primary_url=primary,
+        fallback_url=os.environ.get("ALERT_WEBHOOK_FALLBACK", ""),
+        sign_secret=os.environ.get("FEISHU_SIGN_SECRET", ""),
+        title=title,
+        message=message,
+        severity=severity,
+        event=f"alert.{status}",
+        color=notify.severity_color(severity, status),
+        links=links,
+        meta={**meta, "status": status},
+        retries=int(cfg.get("retries", 3)),
+        retry_delay=float(cfg.get("retry_delay_seconds", 2.0)),
+        routing_key=os.environ.get("PAGERDUTY_ROUTING_KEY", ""),
+        user_agent="keel-stack-alert-relay/1",
+    )
+    if res["attempts"]:
+        with METRICS_LOCK:
+            key = (route_name, severity, "delivered" if res["delivered"] else "failed")
+            DELIVERY_COUNTS[key] = DELIVERY_COUNTS.get(key, 0) + 1
+    res.update({"route": route_name, "severity": severity})
+    return res
 
 
 def process_webhook(cfg: dict[str, Any], source: str, payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -454,7 +182,7 @@ def process_webhook(cfg: dict[str, Any], source: str, payload: dict[str, Any]) -
             or str((cfg.get("service_runbooks") or {}).get(service, "")).strip()
             or str(cfg.get("default_runbook_url") or "").strip()
         )
-        links = build_observability_links(
+        links = notify.build_observability_links(
             grafana_url=str(cfg.get("public_grafana_url") or "http://127.0.0.1:3000"),
             service=service,
             trace_id=trace_id,
@@ -539,6 +267,11 @@ def start_deadman_thread(cfg: dict[str, Any], stop_event: threading.Event) -> No
 
 
 def make_handler(cfg: dict[str, Any]) -> type[http.server.BaseHTTPRequestHandler]:
+    # Optional shared secret for the webhook endpoints (off when unset). Senders pass
+    # `Authorization: Bearer <token>` (Alertmanager http_config.authorization,
+    # Grafana webhook contact point "Authorization header").
+    webhook_token = os.environ.get("ALERT_RELAY_WEBHOOK_TOKEN", "").strip()
+
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
             sys.stderr.write(f"[alert-relay] {self.address_string()} - {fmt % args}\n")
@@ -599,6 +332,12 @@ def make_handler(cfg: dict[str, Any]) -> type[http.server.BaseHTTPRequestHandler
             if path not in ("/webhook/alertmanager", "/webhook/grafana"):
                 self._send_json(404, {"error": "not found"})
                 return
+            if webhook_token:
+                supplied = str(self.headers.get("Authorization", ""))
+                expected = f"Bearer {webhook_token}"
+                if not hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
             source = "alertmanager" if path.endswith("alertmanager") else "grafana"
             try:
                 length = int(self.headers.get("Content-Length", "0") or "0")

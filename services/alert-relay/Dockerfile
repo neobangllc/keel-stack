@@ -3,7 +3,9 @@ FROM python:3.12-alpine AS runtime
 RUN addgroup -S relay && adduser -S -G relay relay
 
 WORKDIR /app
-COPY app.py /app/app.py
+# Build context is rendered by `keel-stack sync` (generated/alert-relay-src/), which
+# copies keel_stack/notify.py here as keel_notify.py.
+COPY app.py keel_notify.py /app/
 
 RUN chown -R relay:relay /app
 

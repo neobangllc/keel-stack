@@ -9,7 +9,7 @@
 - `.keel-stack/schema.json` — Draft-07 JSON Schema for root `stack.yml`. Keep in lockstep with `keel_stack/config.py`.
 - `bin/keel-stack` & `install.sh` — CLI entrypoint and Linux/macOS installer.
 - `keel_stack/` — Python 3 CLI, preset/config resolution, reliable notifier (`notify.py`), renderers (`renderers/`), and built-in Grafana JSON dashboards (`dashboards/`).
-- `services/alert-relay/` — Zero-dependency Python HTTP alert router & Dead-Man's-Switch service.
+- `services/alert-relay/` — Zero-dependency Python HTTP alert router & Dead-Man's-Switch service. Delivery logic lives only in `keel_stack/notify.py` (bundled into the rendered build context as `keel_notify.py`); never re-implement it in `app.py`.
 - `starters/` — Drop-in Go, Node/TS, Python starters and Docker Compose app snippet.
 - `examples/` — Reference `stack.yml` configurations and sample `keel` Contract A rules.
 - `docs/` — Architecture, configuration, provider switching, onboarding, `keel` integration, and operations runbooks.

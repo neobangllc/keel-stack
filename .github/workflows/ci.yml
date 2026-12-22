@@ -45,3 +45,14 @@ jobs:
         env:
           KEEL_STACK_REQUIRE_UPSTREAM: "1"
         run: bash tests/run.sh
+
+      - name: Build rendered alert-relay image and smoke-test it
+        run: |
+          docker build -q -t keel-stack-alert-relay:ci generated/alert-relay-src
+          docker run --rm keel-stack-alert-relay:ci python3 -c "import sys; sys.path.insert(0, '/app'); import app; assert app.notify.__name__ == 'keel_notify', app.notify.__name__"
+          cid=$(docker run -d -p 127.0.0.1:19095:9095 keel-stack-alert-relay:ci)
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:19095/healthz && break; sleep 1; done
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"alerts":[]}' http://127.0.0.1:19095/webhook/alertmanager)
+          docker rm -f "$cid" >/dev/null
+          echo "webhook status: $code"
+          test "$code" = "502"
