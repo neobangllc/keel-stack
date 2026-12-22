@@ -615,6 +615,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         for e in errs:
             print(f"error: {e}", file=sys.stderr)
         return 2
+    from . import credentials
+
+    credentials.activate(eff, cfg_path.parent)
     report = diagnose(eff, cfg_path.parent, only=args.service, offline=bool(args.offline))
     if args.service and not report["services"]:
         print(f"error: no managed service named {args.service!r}", file=sys.stderr)
@@ -637,6 +640,9 @@ def cmd_verify(args: argparse.Namespace) -> int:
         for e in errs:
             print(f"error: {e}", file=sys.stderr)
         return 2
+    from . import credentials
+
+    credentials.activate(eff, cfg_path.parent)
     report = run_verify(
         eff, cfg_path.parent, only=args.service, capability=args.capability,
         yes=bool(args.yes), timeout=float(args.timeout), hold=float(args.hold),
@@ -648,26 +654,106 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 1 if report["failed"] else 0
 
 
-def cmd_setup(args: argparse.Namespace) -> int:
-    from .setup import render_text as setup_text
-    from .setup import run_setup
-    from .setup import to_json as setup_json
+def _load_for_providers(config_arg: str) -> tuple[dict[str, Any], pathlib.Path] | None:
+    from . import credentials
 
-    cfg_path = pathlib.Path(args.config).resolve()
+    cfg_path = pathlib.Path(config_arg).resolve()
     if not cfg_path.is_file():
         print(f"error: {cfg_path} not found", file=sys.stderr)
-        return 2
+        return None
     eff, errs, _ = _load_validated(cfg_path)
     if errs:
         for e in errs:
             print(f"error: {e}", file=sys.stderr)
+        return None
+    credentials.activate(eff, cfg_path.parent)
+    return eff, cfg_path.parent
+
+
+def _build_plan(args: argparse.Namespace, eff: dict[str, Any], base_dir: pathlib.Path, with_levels: bool) -> Any:
+    from .plan import build_plan
+
+    try:
+        return build_plan(eff, base_dir, only_service=args.service, only_provider=args.provider, prune=bool(args.prune), with_levels=with_levels)
+    except LookupError as exc:
+        print(f"error: {exc.args[0]}", file=sys.stderr)
+        return None
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    from .plan import render_text, to_dict, to_json
+
+    loaded = _load_for_providers(args.config)
+    if loaded is None:
         return 2
-    report = run_setup(eff, cfg_path.parent, only=args.service, apply=bool(args.apply))
-    if args.service and not report["results"]:
-        print(f"error: no managed service named {args.service!r} with errors provider sentry", file=sys.stderr)
+    plan = _build_plan(args, *loaded, with_levels=True)
+    if plan is None:
         return 2
-    print(setup_json(report) if args.json else setup_text(report))
-    return 1 if report["failed"] else 0
+    if args.json:
+        print(to_json(to_dict(plan)))
+    else:
+        print(render_text(plan, "keel-stack plan（只读：对比 YAML 和各服务商的实际状态，不做任何改动）"))
+        if plan.writes():
+            print("运行 keel-stack apply 执行这些改动（CI 里加 --yes）。")
+    if args.fail_on == "drift" and plan.drift:
+        return 1
+    return 1 if plan.summary()["error"] else 0
+
+
+def cmd_apply(args: argparse.Namespace) -> int:
+    from .plan import confirm, render_results, render_text, run_apply, to_dict, to_json
+
+    loaded = _load_for_providers(args.config)
+    if loaded is None:
+        return 2
+    plan = _build_plan(args, *loaded, with_levels=False)
+    if plan is None:
+        return 2
+    writes = plan.writes()
+    s = plan.summary()
+    incomplete = bool(s["blocked"] or s["unknown"] or s["error"])
+    if not args.json:
+        print(render_text(plan, "keel-stack apply"))
+    if not writes:
+        if args.json:
+            print(to_json({**to_dict(plan), "applied": []}))
+        else:
+            print("\n没有要执行的改动。")
+        return 1 if incomplete else 0
+    if not args.yes and not confirm(len(writes)):
+        print("未执行：需要确认（输入 yes），非交互环境（CI）请加 --yes。", file=sys.stderr)
+        return 1
+    results = run_apply(plan)
+    if args.json:
+        print(to_json({**to_dict(plan), "applied": results}))
+    else:
+        print(render_results(results))
+        if s["manual"]:
+            print(f"还有 {s['manual']} 项要人工处理（见上面 👀 标记）。")
+    return 1 if incomplete or any(r["result"] != "done" for r in results) else 0
+
+
+def cmd_setup(args: argparse.Namespace) -> int:
+    """Deprecated: `setup sentry-feishu` is `plan --provider sentry` / `apply --provider sentry --yes`."""
+    print(
+        "提示：setup sentry-feishu 已并入 keel-stack plan / apply，以后请用："
+        "keel-stack plan --provider sentry（看计划）、keel-stack apply --provider sentry（执行）。",
+        file=sys.stderr,
+    )
+    ns = argparse.Namespace(config=args.config, service=args.service, provider="sentry", prune=False, json=args.json, yes=True, fail_on=None)
+    if args.apply:
+        return cmd_apply(ns)
+    from .plan import render_text, to_dict, to_json
+
+    loaded = _load_for_providers(args.config)
+    if loaded is None:
+        return 2
+    plan = _build_plan(ns, *loaded, with_levels=False)
+    if plan is None:
+        return 2
+    print(to_json(to_dict(plan)) if args.json else render_text(plan, "keel-stack setup sentry-feishu（= keel-stack plan --provider sentry，只读）"))
+    s = plan.summary()
+    return 1 if s["blocked"] or s["unknown"] or s["error"] else 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -765,6 +851,12 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _provider_names() -> list[str]:
+    from .providers import REGISTRY
+
+    return list(REGISTRY)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="keel-stack",
@@ -851,7 +943,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_vf.set_defaults(func=cmd_verify)
 
     # setup
-    p_su = sub.add_parser("setup", help="Wire hosted providers automatically (dry-run unless --apply)")
+    p_pl = sub.add_parser("plan", help="Compare the YAML with each provider's real state: what is missing, what apply would create or change (read-only)")
+    p_pl.add_argument("--config", default="stack.yml", help="Path to stack.yml")
+    p_pl.add_argument("--service", help="Only this service")
+    p_pl.add_argument("--provider", choices=sorted(_provider_names()), help="Only this provider plugin")
+    p_pl.add_argument("--prune", action="store_true", help="Also plan deleting keel-stack-managed resources that are no longer declared")
+    p_pl.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+    p_pl.add_argument("--fail-on", choices=["drift"], default=None, help="drift: exit 1 when changes are pending or a provider could not be read (CI gate)")
+    p_pl.set_defaults(func=cmd_plan)
+
+    p_ap = sub.add_parser("apply", help="Carry out the plan (asks for confirmation; --yes in CI). Idempotent")
+    p_ap.add_argument("--config", default="stack.yml", help="Path to stack.yml")
+    p_ap.add_argument("--service", help="Only this service")
+    p_ap.add_argument("--provider", choices=sorted(_provider_names()), help="Only this provider plugin")
+    p_ap.add_argument("--prune", action="store_true", help="Also delete keel-stack-managed resources that are no longer declared")
+    p_ap.add_argument("--yes", action="store_true", help="Do not ask for confirmation")
+    p_ap.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+    p_ap.set_defaults(func=cmd_apply)
+
+    p_su = sub.add_parser("setup", help="Deprecated: use `keel-stack plan` / `keel-stack apply --provider sentry`")
     p_su.add_argument("recipe", choices=["sentry-feishu"], help="sentry-feishu: Sentry project + new-issue alert rule -> alert-relay -> Feishu")
     p_su.add_argument("--config", default="stack.yml", help="Path to stack.yml")
     p_su.add_argument("--service", help="Only this service")

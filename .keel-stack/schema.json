@@ -632,6 +632,82 @@
         }
       }
     },
+    "credentials": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Which environment variable carries each provider credential, as ${VAR} references (values come from the environment or .env next to stack.yml; never write a secret here). Every key has a default, so this block is only needed to rename a variable.",
+      "properties": {
+        "sentry": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "token": {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$",
+              "description": "Auth token (default ${SENTRY_AUTH_TOKEN})."
+            },
+            "org": {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$",
+              "description": "Organization slug (default ${SENTRY_ORG})."
+            },
+            "url": {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$",
+              "description": "Self-hosted Sentry URL (default ${SENTRY_URL}, else https://sentry.io)."
+            },
+            "team": {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$",
+              "description": "Team for new projects (default ${SENTRY_TEAM})."
+            },
+            "dsn": {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$",
+              "description": "DSN used by verify (default ${SENTRY_DSN})."
+            }
+          }
+        },
+        "betterstack": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "token": {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$",
+              "description": "Better Stack Uptime API token (default ${BETTERSTACK_API_TOKEN})."
+            },
+            "url": {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$",
+              "description": "API base URL (default ${BETTERSTACK_API_URL}, else https://uptime.betterstack.com)."
+            }
+          }
+        },
+        "feishu": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sign_secret": {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$",
+              "description": "Bot signing secret (default ${FEISHU_SIGN_SECRET}). Route webhooks come from notify.routes variables."
+            }
+          }
+        },
+        "relay": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "token": {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$",
+              "description": "alert-relay webhook token (default ${ALERT_RELAY_WEBHOOK_TOKEN})."
+            }
+          }
+        }
+      }
+    },
     "services": {
       "type": "array",
       "description": "Services monitored by keel-stack. Setting `tier` or `health_file` opts a service into the health contract (docs/health-contract.md). Legacy fields (health_url, ready_url, runbook_url, slo.p95_ms/error_rate/window/for, keel_alert_rules) keep working.",

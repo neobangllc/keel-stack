@@ -215,22 +215,53 @@ keel-stack verify --service billing-api --yes       # send everything
 keel-stack verify --capability errors --yes --json  # one capability, JSON (exit 1 if an automatic step failed)
 ```
 
-## 10. Automatic wiring: `keel-stack setup sentry-feishu`
+## 10. Make providers match the YAML: `keel-stack plan` / `keel-stack apply`
 
-For each service with `errors: sentry`:
-1. **Sentry project:** use the existing one, or create it in `providers.errors.team` (or `SENTRY_TEAM`).
-2. **WebHooks plugin:** enable it and point it at `<providers.notify.relay_url>/webhook/sentry`. When `ALERT_RELAY_WEBHOOK_TOKEN` is set, `?token=` is appended. Webhook URLs that are already there are kept.
-3. **Alert rule:** create `keel-stack: new issue -> notify`, which calls the webhook when a new issue appears.
-
-alert-relay then turns those alerts into Feishu cards.
+These commands work like Terraform, but without a state file:
+- `plan` reads every provider's current state through its API and compares it with `stack.yml` and the `health.yml` files. It lists what is missing, what would be created and what would be changed. It never writes anything.
+- `apply` carries out exactly that plan.
 
 ```bash
-keel-stack setup sentry-feishu                          # plan only (default)
-keel-stack setup sentry-feishu --service web --apply    # make the changes
+keel-stack plan                              # read-only
+keel-stack plan --fail-on drift              # CI gate: exit 1 when changes are pending or a provider could not be read
+keel-stack apply                             # shows the plan, asks "yes", then executes
+keel-stack apply --yes                       # CI / scripts
+keel-stack apply --prune                     # also delete keel-stack-managed resources that are no longer declared
+keel-stack plan --service web --provider sentry --json
 ```
 
-**Behaviour:**
-- **Idempotent:** after `--apply`, re-running makes no changes.
-- **Blocked runs:** missing credentials, a missing `relay_url`, or a missing team are reported as *blocked* (exit 1), with the variable to set. Missing credentials and a missing `relay_url` are reported together, and a dry-run still prints the rest of the plan.
-- **Shared projects:** services that point at the same Sentry project (`providers.errors.project`, for example several programs built from one repository) are wired once. The other services show "shared" and point at the first one.
-- **Token scopes:** `SENTRY_AUTH_TOKEN` needs `project:read`, `project:write`, `org:read`, plus `team:read` to create projects.
+Each line of the plan has one of these marks:
+
+| Mark | Meaning |
+|---|---|
+| `+ 新建` / `~ 修改` / `- 删除` | `apply` will create, change or delete this |
+| `🗑 不再声明` | A keel-stack resource that is no longer declared. It is deleted only with `--prune` |
+| `👀 需人工` | Something keel-stack cannot do for you, for example setting `SENTRY_DSN` in the app or creating a Feishu bot. This is not drift |
+| `⛔ 无法确认` / `❔ 待核实` | Credentials or settings are missing, so the provider could not be read; the items it would check are listed |
+| `✓ 已就绪` | Matches the declaration |
+
+**No state file, and a managed-by marker instead.**
+- Every run reads the providers again.
+- What keel-stack creates is marked as managed in whatever way the provider supports; for Sentry, alert rule names start with `keel-stack: `.
+- Only managed resources are ever changed or deleted. Resources made by hand are read and counted (a hand-made rule that already does the job is enough), but never touched.
+- Projects are never deleted.
+
+**Provider plugins.** Each provider is a plugin (`keel_stack/providers/`) that does three things: read the current state, compute the difference, and carry out one change.
+
+| Plugin | Reads | `apply` creates / changes | Reports as manual |
+|---|---|---|---|
+| `sentry` | project, Client Keys, WebHooks plugin, alert rules, tag values, releases | the project (in `providers.errors.team` / `SENTRY_TEAM`); the WebHooks plugin pointing at `<relay_url>/webhook/sentry` (`?token=` when `ALERT_RELAY_WEBHOOK_TOKEN` is set; other URLs kept); one new-issue rule per project, or one per service filtered on `tag_key` | setting `SENTRY_DSN`, sending the service's tag, creating releases |
+| `feishu` | which webhook each alert route resolves to | nothing: bots can only be created in the Feishu client | a missing or malformed webhook per route |
+
+**Credentials** come from the environment, or from `.env` next to `stack.yml`; they are never written to a file. Each credential has a default variable (`SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, `SENTRY_URL`, `SENTRY_TEAM`, `SENTRY_DSN`, `BETTERSTACK_API_TOKEN`, `FEISHU_SIGN_SECRET`, `ALERT_RELAY_WEBHOOK_TOKEN`). To use other names, reference them in `stack.yml`. Only `${VAR}` (or `${VAR:-default}`) references are accepted there; a literal value is a schema error.
+
+```yaml
+credentials:
+  sentry: { token: "${SENTRY_TOKEN_PROD}", org: "${SENTRY_ORG}" }
+```
+
+The Sentry token needs `project:read`, `project:write`, `org:read`, plus `team:read` to create projects.
+
+**`keel-stack setup sentry-feishu`** still works, but is now an alias: without `--apply` it runs `plan --provider sentry`, and with `--apply` it runs `apply --provider sentry --yes`. It prints a hint to switch.
+
+**`keel-stack doctor`** is the checkup view of the same state: it shows the level each service reaches (L0–L3), and `plan` includes that summary.

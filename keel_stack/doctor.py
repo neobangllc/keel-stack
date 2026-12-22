@@ -179,7 +179,7 @@ def _check_errors(svc: dict[str, Any], eff: dict[str, Any], res: CapResult, clie
     proj = client.project(slug)
     if not proj:
         res.summary = f"Sentry 项目 {client.org}/{slug} 不存在"
-        res.next_steps.append(f"keel-stack setup sentry-feishu --service {svc['name']}（先 dry-run 看计划，再加 --apply）")
+        res.next_steps.append(f"keel-stack plan --service {svc['name']} 看计划，keel-stack apply --service {svc['name']} 执行")
         return res
     res.checks.append(Check("项目存在", True, f"{client.org}/{slug}"))
     keys_ok = any(k.get("isActive", True) for k in client.keys(slug))
@@ -204,7 +204,7 @@ def _check_errors(svc: dict[str, Any], eff: dict[str, Any], res: CapResult, clie
     if not relay:
         res.next_steps.append("在 stack.yml providers.notify.relay_url 写上 alert-relay 的公网地址（Sentry 要能访问到）")
     if not plugin_ok or not rule_ok:
-        res.next_steps.append(f"keel-stack setup sentry-feishu --service {svc['name']} --apply")
+        res.next_steps.append(f"keel-stack apply --service {svc['name']}（会先显示计划并要求确认）")
     if not keys_ok:
         res.next_steps.append(f"在 Sentry 项目 {slug} → Client Keys 里启用一个 DSN")
     if not received:
@@ -257,7 +257,7 @@ def _check_deploy_markers(svc: dict[str, Any], eff: dict[str, Any], res: CapResu
     proj = client.project(slug)
     if not proj:
         res.summary = f"Sentry 项目 {slug} 不存在"
-        res.next_steps.append(f"先接好 errors（keel-stack setup sentry-feishu --service {svc['name']}）")
+        res.next_steps.append(f"先接好 errors（keel-stack apply --service {svc['name']}）")
         return res
     has = bool(client.releases(proj.get("id")))
     res.status = "ok" if has else "partial"
@@ -379,6 +379,7 @@ def render_text(report: dict[str, Any]) -> str:
         lines.append("")
     t = report["summary"]
     lines.append(f"汇总：已接好 {t['ok']} · 部分接好 {t['partial']} · 没接 {t['missing']} · 未核实 {t['unverified']} · 不适用 {t['n/a']}")
+    lines.append("能自动补齐的部分（建项目、告警规则、拨测和心跳）：keel-stack plan 看计划，keel-stack apply 执行。")
     return "\n".join(lines)
 
 

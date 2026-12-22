@@ -1,9 +1,9 @@
 """Better Stack Uptime API client. Env: BETTERSTACK_API_TOKEN, BETTERSTACK_API_URL."""
 from __future__ import annotations
 
-import os
 from typing import Any
 
+from .. import credentials as creds
 from .http import VendorError, request_json
 
 DEFAULT_URL = "https://uptime.betterstack.com"
@@ -11,8 +11,8 @@ DEFAULT_URL = "https://uptime.betterstack.com"
 
 def credentials() -> tuple[str, str]:
     return (
-        (os.environ.get("BETTERSTACK_API_URL") or DEFAULT_URL).rstrip("/"),
-        os.environ.get("BETTERSTACK_API_TOKEN", "").strip(),
+        (creds.lookup("betterstack", "url") or DEFAULT_URL).rstrip("/"),
+        creds.lookup("betterstack", "token"),
     )
 
 
