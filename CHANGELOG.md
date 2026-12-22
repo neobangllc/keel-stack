@@ -32,6 +32,13 @@ All notable changes to `keel-stack` are documented in this file.
   - Steps that can't be confirmed automatically are marked as manual checks.
 - alert-relay: `POST /webhook/sentry` (Sentry issue → Feishu card with a Sentry Issue button), `GET /verify/sentry/<event_id>`, and `?token=` as an alternative to the Bearer header. The access log redacts tokens.
 
+- **`keel-stack setup sentry-feishu` (experimental): automatic wiring.** For each service with `errors: sentry` it:
+  - finds or creates the Sentry project (in `providers.errors.team` / `SENTRY_TEAM`);
+  - enables the WebHooks plugin pointing at `<relay_url>/webhook/sentry`, keeping any existing webhook URLs;
+  - creates a new-issue alert rule.
+
+  It is dry-run by default (prints the plan), changes Sentry only with `--apply`, and is idempotent. Credentials come from the environment only and the relay token is never printed.
+
 ### Deprecated
 - `collectors.node_exporter` is ignored now and **will be removed in the next release**. Delete it from `stack.yml`, or the schema will reject it after that release.
 

@@ -181,3 +181,22 @@ keel-stack verify                                   # plan only
 keel-stack verify --service billing-api --yes       # send everything
 keel-stack verify --capability errors --yes --json  # one capability, JSON (exit 1 if an automatic step failed)
 ```
+
+## 10. Automatic wiring: `keel-stack setup sentry-feishu`
+
+For each service with `errors: sentry`:
+1. **Sentry project:** use the existing one, or create it in `providers.errors.team` (or `SENTRY_TEAM`).
+2. **WebHooks plugin:** enable it and point it at `<providers.notify.relay_url>/webhook/sentry`. When `ALERT_RELAY_WEBHOOK_TOKEN` is set, `?token=` is appended. Webhook URLs that are already there are kept.
+3. **Alert rule:** create `keel-stack: new issue -> notify`, which calls the webhook when a new issue appears.
+
+alert-relay then turns those alerts into Feishu cards.
+
+```bash
+keel-stack setup sentry-feishu                          # plan only (default)
+keel-stack setup sentry-feishu --service web --apply    # make the changes
+```
+
+**Behaviour:**
+- **Idempotent:** after `--apply`, re-running makes no changes.
+- **Blocked runs:** missing credentials, a missing `relay_url`, or a missing team are reported as *blocked* (exit 1), with the variable to set.
+- **Token scopes:** `SENTRY_AUTH_TOKEN` needs `project:read`, `project:write`, `org:read`, plus `team:read` to create projects.
