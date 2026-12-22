@@ -178,7 +178,7 @@ A worker or cron job that does declare `probes` gets them checked from L0 as wel
 
 What gets verified in v1:
 - **`uptime: betterstack`:** every probe URL is covered by an unpaused monitor.
-- **`heartbeat: betterstack`:** every declared heartbeat exists and is not paused.
+- **`heartbeat: betterstack`:** every declared heartbeat exists (named as declared, or `keel-stack: <name>` when `apply` created it) and is not paused.
 - **`errors: sentry`:**
   - the project exists and has an active DSN;
   - the app has sent at least one event;
@@ -242,7 +242,7 @@ Each line of the plan has one of these marks:
 
 **No state file, and a managed-by marker instead.**
 - Every run reads the providers again.
-- What keel-stack creates is marked as managed in whatever way the provider supports; for Sentry, alert rule names start with `keel-stack: `.
+- What keel-stack creates is marked as managed in whatever way the provider supports. Sentry alert rules and Better Stack monitors / heartbeats are named `keel-stack: ...`. A hand-made monitor on the same URL, or a hand-made heartbeat with the declared name, counts as covered.
 - Only managed resources are ever changed or deleted. Resources made by hand are read and counted (a hand-made rule that already does the job is enough), but never touched.
 - Projects are never deleted.
 
@@ -251,6 +251,7 @@ Each line of the plan has one of these marks:
 | Plugin | Reads | `apply` creates / changes | Reports as manual |
 |---|---|---|---|
 | `sentry` | project, Client Keys, WebHooks plugin, alert rules, tag values, releases | the project (in `providers.errors.team` / `SENTRY_TEAM`); the WebHooks plugin pointing at `<relay_url>/webhook/sentry` (`?token=` when `ALERT_RELAY_WEBHOOK_TOKEN` is set; other URLs kept); one new-issue rule per project, or one per service filtered on `tag_key` | setting `SENTRY_DSN`, sending the service's tag, creating releases |
+| `betterstack` | monitors, heartbeats | a monitor `keel-stack: <service> <probe>` for each probe URL no monitor covers yet (every 180 s for critical / standard, 300 s for best-effort, or `providers.uptime.check_frequency`); a heartbeat `keel-stack: <name>` for each declared heartbeat (period + grace = `max_age`, grace one fifth); unpausing or re-timing monitors / heartbeats keel-stack created | wiring Better Stack's escalation policy to Feishu; copying each heartbeat's ping URL into the app (never printed); a paused hand-made monitor |
 | `feishu` | which webhook each alert route resolves to | nothing: bots can only be created in the Feishu client | a missing or malformed webhook per route |
 
 **Credentials** come from the environment, or from `.env` next to `stack.yml`; they are never written to a file. Each credential has a default variable (`SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, `SENTRY_URL`, `SENTRY_TEAM`, `SENTRY_DSN`, `BETTERSTACK_API_TOKEN`, `FEISHU_SIGN_SECRET`, `ALERT_RELAY_WEBHOOK_TOKEN`). To use other names, reference them in `stack.yml`. Only `${VAR}` (or `${VAR:-default}`) references are accepted there; a literal value is a schema error.
