@@ -157,7 +157,11 @@ def render_otel_collector_yaml(eff: dict[str, Any]) -> str:
             "service": "aps",
         }
         exporters["prometheusremotewrite/aws_amp"] = {
-            "endpoint": str(metrics_cfg.get("external_endpoint") or "https://aps-workspaces.us-east-1.amazonaws.com/workspaces/ws-example/api/v1/remote_write"),
+            # No usable default exists (URL embeds the workspace ID); validate_semantics warns.
+            "endpoint": str(
+                metrics_cfg.get("external_endpoint")
+                or f"https://aps-workspaces.{metrics_cfg.get('aws_region') or 'us-east-1'}.amazonaws.com/workspaces/ws-REPLACE-ME/api/v1/remote_write"
+            ),
             "auth": {"authenticator": "sigv4auth"},
             "resource_to_telemetry_conversion": {"enabled": True},
         }

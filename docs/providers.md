@@ -8,8 +8,8 @@ Because all SaaS applications only speak standard OTLP (`OTEL_EXPORTER_OTLP_ENDP
 | --- | --- | --- |
 | `victoriametrics` (default) | Yes (`victoriametrics` + `vmalert` + `alertmanager`) | Single binary, low RAM, `30d` default retention |
 | `prometheus` | Yes (`prometheus` + `alertmanager`) | Native PromQL + remote-write receiver + exemplar storage |
-| `aws-amp` | No | OTel Collector exports via `prometheusremotewrite` + `sigv4auth` |
-| `grafana-cloud` | No | OTel Collector exports via `otlphttp` (`GRAFANA_CLOUD_OTLP_AUTH`) |
+| `aws-amp` | No | OTel Collector exports via `prometheusremotewrite` + `sigv4auth`. Set `metrics.external_endpoint` to your workspace remote_write URL (`https://aps-workspaces.<aws_region>.amazonaws.com/workspaces/<workspace-id>/api/v1/remote_write`). Without it `keel-stack sync`/`check` warn and render a `ws-REPLACE-ME` placeholder. |
+| `grafana-cloud` | No | OTel Collector exports via `otlphttp` (`GRAFANA_CLOUD_OTLP_AUTH`). Defaults to the `prod-us-central-0` gateway; set `metrics.external_endpoint` to your stack's OTLP gateway for other regions. |
 | `datadog` | No | OTel Collector exports via `datadog` exporter (`DATADOG_API_KEY`) |
 | `otlp-external` | No | Any OTLP/HTTP endpoint (`metrics.external_endpoint`) |
 
@@ -20,7 +20,7 @@ Because all SaaS applications only speak standard OTLP (`OTEL_EXPORTER_OTLP_ENDP
 | `tempo` (default in `full-oss`) | Yes (`tempo`) | Single-node local blocks, `7d` default retention, linked to Loki & Metrics in Grafana |
 | `jaeger` | Yes (`jaeger`) | All-in-one Jaeger with Badger disk storage & TTL |
 | `honeycomb` | No | OTLP gRPC to `api.honeycomb.io:443` (`HONEYCOMB_API_KEY`) |
-| `grafana-cloud` | No | OTLP HTTP to Grafana Cloud |
+| `grafana-cloud` | No | OTLP HTTP to Grafana Cloud (defaults to `prod-us-central-0`; set `traces.external_endpoint` for other regions) |
 | `datadog` | No | Datadog exporter |
 | `otlp-external` | No | Any OTLP/HTTP trace endpoint |
 | `none` (default in `minimal`) | No | Traces pipeline omitted |
