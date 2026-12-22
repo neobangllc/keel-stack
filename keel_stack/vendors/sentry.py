@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import urllib.error
 import urllib.parse
 from typing import Any
 
@@ -114,4 +115,75 @@ def alert_path_status(client: SentryClient, slug: str, relay_url: str) -> tuple[
     urls = plugin_urls(plugin)
     plugin_ok = bool(plugin and plugin.get("enabled")) and (any(u.startswith(target) for u in urls) if target else bool(urls))
     rule_ok = has_webhook_rule(client.rules(slug))
-    return plugin_ok, rule_ok, ", ".join(urls) if urls else "no webhook URL configured"
+    return plugin_ok, rule_ok, ", ".join(mask_url(u) for u in urls) if urls else "no webhook URL configured"
+
+
+def mask_url(url: str) -> str:
+    """Drop the query string (it may carry the relay token) before showing a URL."""
+    parts = urllib.parse.urlsplit(url)
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, "", "")) + ("?…" if parts.query else "")
+
+
+def parse_dsn(dsn: str) -> tuple[str, str, str]:
+    """(ingest_base_url, public_key, project_id) from a Sentry DSN."""
+    parts = urllib.parse.urlsplit(dsn.strip())
+    if not parts.scheme or not parts.username or not parts.path.strip("/"):
+        raise VendorError("SENTRY_DSN is not a valid DSN")
+    path = parts.path.rstrip("/")
+    prefix, _, project_id = path.rpartition("/")
+    host = parts.hostname or ""
+    netloc = host + (f":{parts.port}" if parts.port else "")
+    return f"{parts.scheme}://{netloc}{prefix}", parts.username, project_id
+
+
+def send_test_event(dsn: str, message: str, service: str) -> str:
+    """Send one error event through the envelope endpoint. Returns the event id."""
+    import datetime
+    import json
+    import urllib.request
+    import uuid
+
+    base, key, project_id = parse_dsn(dsn)
+    event_id = uuid.uuid4().hex
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    event = {
+        "event_id": event_id,
+        "timestamp": now,
+        "platform": "other",
+        "level": "error",
+        "logger": "keel-stack.verify",
+        "message": {"formatted": message},
+        "fingerprint": [message],  # unique message -> new issue -> "first seen" alert rule fires
+        "environment": "keel-stack-verify",
+        "tags": {"keel_stack_verify": "1", "service": service},
+    }
+    envelope = "\n".join(
+        [json.dumps({"event_id": event_id, "sent_at": now}), json.dumps({"type": "event"}), json.dumps(event)]
+    ) + "\n"
+    req = urllib.request.Request(
+        f"{base}/api/{project_id}/envelope/",
+        data=envelope.encode("utf-8"),
+        headers={
+            "Content-Type": "application/x-sentry-envelope",
+            "X-Sentry-Auth": f"Sentry sentry_version=7, sentry_client=keel-stack/1, sentry_key={key}",
+            "User-Agent": "keel-stack/verify",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            status = resp.getcode()
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+    except Exception as exc:
+        raise VendorError(f"cannot reach Sentry ingest: {exc.__class__.__name__}") from None
+    if status != 200:
+        raise VendorError(f"Sentry ingest rejected the test event (HTTP {status})", status)
+    return event_id
+
+
+def dsn_from_api(client: "SentryClient", slug: str) -> str:
+    for k in client.keys(slug):
+        if k.get("isActive", True):
+            return str((k.get("dsn") or {}).get("public") or "")
+    return ""

@@ -9,6 +9,7 @@ import http.server
 import json
 import threading
 import urllib.parse
+import urllib.request
 from typing import Any
 
 SENTRY_TOKEN = "sntrys_test_token_DO_NOT_LEAK"
@@ -48,6 +49,36 @@ class MockState:
 
     def writes(self) -> list[tuple[str, str, Any]]:
         return [c for c in self.calls if c[0] != "GET"]
+
+
+def fire_rules(state: MockState, slug: str, eid: str, event: dict[str, Any], base: str) -> None:
+    """Like Sentry: a new issue with a webhook rule + enabled plugin POSTs to the plugin URLs."""
+    plugin = state.sentry_plugins.get(slug) or {}
+    has_rule = any(
+        a.get("id") == WEBHOOK_ACTION for r in state.sentry_rules.get(slug, []) for a in r.get("actions") or []
+    )
+    if not (plugin.get("enabled") and has_rule):
+        return
+    urls = str((plugin.get("config") or [{}])[0].get("value") or "").split()
+    message = ((event.get("message") or {}).get("formatted")) or "issue"
+    payload = {
+        "id": "4242",
+        "project": slug,
+        "project_slug": slug,
+        "project_name": slug,
+        "level": event.get("level", "error"),
+        "culprit": event.get("logger", ""),
+        "message": message,
+        "url": f"{base}/organizations/acme/issues/4242/",
+        "event": {"event_id": eid, "title": message, "level": event.get("level", "error"), "tags": [["environment", event.get("environment", "")]]},
+    }
+    for url in urls:
+        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            urllib.request.urlopen(req, timeout=10).read()
+        except Exception:
+            pass
+        state.calls.append(("WEBHOOK", url, payload))
 
 
 def start(state: MockState) -> tuple[http.server.ThreadingHTTPServer, str]:
@@ -90,9 +121,16 @@ def start(state: MockState) -> tuple[http.server.ThreadingHTTPServer, str]:
             if path.startswith("/api/") and path.endswith("/envelope/"):
                 if "sentry_key=" not in (self.headers.get("X-Sentry-Auth") or ""):
                     return self._send(401, {"detail": "missing auth"})
-                header = json.loads(str(body).split("\n", 1)[0]) if isinstance(body, str) else {}
+                lines_ = str(body).split("\n")
+                header = json.loads(lines_[0]) if isinstance(body, str) else {}
+                event = json.loads(lines_[2]) if isinstance(body, str) and len(lines_) > 2 else {}
                 eid = header.get("event_id", "")
                 state.sentry_events[eid] = {"eventID": eid}
+                pid = path.split("/")[2]
+                slug = next((sl for sl, pr in state.sentry_projects.items() if pr["id"] == pid), "")
+                if slug:
+                    state.sentry_projects[slug]["firstEvent"] = state.sentry_projects[slug]["firstEvent"] or "now"
+                    threading.Thread(target=fire_rules, args=(state, slug, eid, event, base), daemon=True).start()
                 return self._send(200, {"id": eid})
 
             # ---- Sentry web API ------------------------------------------
