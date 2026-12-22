@@ -29,5 +29,19 @@ jobs:
       - name: Install Python validation dependencies
         run: python3 -m pip install --upgrade pyyaml jsonschema
 
+      - name: Cache upstream config validators
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/keel-stack-upstream-bin
+          key: upstream-bin-${{ runner.os }}-${{ hashFiles('tests/install_upstream_tools.sh') }}
+
+      - name: Install upstream config validators (promtool, amtool, blackbox_exporter, otelcol-contrib)
+        run: |
+          BIN="$HOME/.cache/keel-stack-upstream-bin"
+          if [ ! -x "$BIN/otelcol-contrib" ]; then bash tests/install_upstream_tools.sh "$BIN"; fi
+          echo "$BIN" >> "$GITHUB_PATH"
+
       - name: Run full keel-stack test suite
+        env:
+          KEEL_STACK_REQUIRE_UPSTREAM: "1"
         run: bash tests/run.sh

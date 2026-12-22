@@ -13,7 +13,7 @@
 - `starters/` — Drop-in Go, Node/TS, Python starters and Docker Compose app snippet.
 - `examples/` — Reference `stack.yml` configurations and sample `keel` Contract A rules.
 - `docs/` — Architecture, configuration, provider switching, onboarding, `keel` integration, and operations runbooks.
-- `tests/` — Automated verification suite (`tests/run.sh`, `tests/test_suite.py`, `tests/linkcheck.py`).
+- `tests/` — Automated verification suite (`tests/run.sh`, `tests/test_suite.py`, `tests/upstream_validate.py`, `tests/linkcheck.py`). `tests/install_upstream_tools.sh` pins the upstream validator binaries and must stay in lockstep with the image tags in `keel_stack/`.
 
 ## Invariants (Must Never Break)
 1. **Never edit `generated/` as a source of truth** — `generated/` is gitignored and deterministically rendered by `keel-stack sync`.
@@ -29,4 +29,4 @@
    - Contract C: Standard PromQL `/api/v1/query` endpoint with optional Bearer token auth via Caddy.
 
 ## Verification Before Commit
-Run `bash tests/run.sh` and ensure 100% of checks pass (including real `docker compose config --quiet` checks and linkcheck).
+Run `bash tests/run.sh` and ensure 100% of checks pass (including real `docker compose config --quiet` checks and linkcheck). Upstream binary validation (`promtool`, `amtool`, `blackbox_exporter`, `otelcol-contrib validate`) is skipped locally when the tools are missing; install them with `bash tests/install_upstream_tools.sh <dir>` and put `<dir>` on `PATH` to run it. CI always requires it.
