@@ -14,7 +14,7 @@ The health contract is how a service tells keel-stack what "healthy" means for i
 | Many `health.yml` files at once, found through `stack.yml` `health_sources` (files, directories or globs) | Several service repos, each with a keel-generated `health.yml` | Same as `health_file` |
 | Inline in `stack.yml` `services[]` (same field names) | Services that don't use keel | Fills only fields the `health.yml` leaves out |
 
-A service is **managed** by the health engine when it sets `tier` or `health_file`, or when its file is found through `health_sources`.
+A service is **managed** by the health engine when it sets `tier` or `health_file`, or when its file is found through `health_sources`. Services with neither keep their pre-contract behaviour. Their legacy fields `health_url`, `ready_url`, `runbook_url`, `slo.p95_ms/error_rate`, and `keel_alert_rules` still work. For a managed service, the legacy fields map onto the contract when the contract field is absent: `health_url` → `probes.liveness`, `ready_url` → `probes.readiness`, `runbook_url` → `runbook`.
 
 **`health_sources`: many service repos at once.** Instead of one `services[]` entry per service, list where the files are:
 
@@ -37,7 +37,7 @@ health_sources:
   | `❌ 重名` | Two files declare the same `service.name`, or `services[]` already points that name at another file |
 
 - `keel-stack plan --fail-on drift` exits 1 while any of these remain, so CI notices a renamed repo or an outdated keel-stack. `plan --json` / `doctor --json` carry them under `sources.issues`.
-- Where the repos come from is up to you: check them out side by side in CI (`actions/checkout` with `path:`), use git submodules, or let each service's release job copy its generated `health.yml` into the operations repo (then a directory entry is enough). Services with neither keep their pre-contract behaviour. Their legacy fields `health_url`, `ready_url`, `runbook_url`, `slo.p95_ms/error_rate`, and `keel_alert_rules` still work. For a managed service, the legacy fields map onto the contract when the contract field is absent: `health_url` → `probes.liveness`, `ready_url` → `probes.readiness`, `runbook_url` → `runbook`.
+- Where the repos come from is up to you: check them out side by side in CI (`actions/checkout` with `path:`), use git submodules, or let each service's release job copy its generated `health.yml` into the operations repo (then a directory entry is enough).
 
 ## 2. Fields
 
