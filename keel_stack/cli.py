@@ -622,6 +622,31 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return exit_code(report, args.fail_on)
 
 
+def cmd_verify(args: argparse.Namespace) -> int:
+    from .verify import render_text as verify_text
+    from .verify import run_verify
+    from .verify import to_json as verify_json
+
+    cfg_path = pathlib.Path(args.config).resolve()
+    if not cfg_path.is_file():
+        print(f"error: {cfg_path} not found", file=sys.stderr)
+        return 2
+    eff, errs, _ = _load_validated(cfg_path)
+    if errs:
+        for e in errs:
+            print(f"error: {e}", file=sys.stderr)
+        return 2
+    report = run_verify(
+        eff, cfg_path.parent, only=args.service, capability=args.capability,
+        yes=bool(args.yes), timeout=float(args.timeout), hold=float(args.hold),
+    )
+    if args.service and not report["results"]:
+        print(f"error: no managed service named {args.service!r}", file=sys.stderr)
+        return 2
+    print(verify_json(report) if args.json else verify_text(report))
+    return 1 if report["failed"] else 0
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     cfg_path, base_dir, out_dir = _config_and_dirs(args.config)
     try:
@@ -790,6 +815,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Exit 1 if a capability required by the target level is at or below this status (for CI)",
     )
     p_dr.set_defaults(func=cmd_doctor)
+
+    # verify
+    p_vf = sub.add_parser("verify", help="End-to-end test that alerts really arrive (dry-run unless --yes)")
+    p_vf.add_argument("--config", default="stack.yml", help="Path to stack.yml")
+    p_vf.add_argument("--service", help="Only verify this service")
+    p_vf.add_argument("--capability", choices=["all", "notify", "errors", "uptime"], default="all")
+    p_vf.add_argument("--yes", action="store_true", help="Actually send test signals (otherwise print the plan)")
+    p_vf.add_argument("--timeout", type=float, default=90.0, help="Seconds to wait for each confirmation (default 90)")
+    p_vf.add_argument("--hold", type=float, default=60.0, help="Seconds before auto-resolving the uptime test incident (default 60)")
+    p_vf.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+    p_vf.set_defaults(func=cmd_verify)
 
     # status
     p_st = sub.add_parser("status", help="Show active presets, providers, retention, endpoints, and Docker status")

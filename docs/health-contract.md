@@ -165,3 +165,19 @@ keel-stack doctor --json                # machine-readable
 keel-stack doctor --offline             # declarations only, never call provider APIs
 keel-stack doctor --fail-on missing     # CI gate: exit 1 if a capability required by the target level is missing
 ```
+
+## 9. End-to-end proof: `keel-stack verify`
+
+`doctor` checks that things are configured. `verify` proves that alerts actually arrive. Without `--yes` it only prints the plan.
+
+| Capability | What `verify --yes` does | Confirmed automatically | Left for a human |
+|---|---|---|---|
+| `notify: feishu` | Sends a test card via the shared notifier | Feishu accepted it (`code == 0`) | Seeing the card in the group |
+| `errors: sentry` | Sends a unique test error via the DSN (`SENTRY_DSN`, or looked up through the API) | Sentry ingested it (API); the new-issue rule fired and alert-relay delivered it to Feishu (relay `GET /verify/sentry/<event_id>`) | Seeing the card; resolving the test issue in Sentry |
+| `uptime: betterstack` | Checks that the monitors for the probes are `up`; opens a test incident and resolves it after `--hold` seconds | Monitor state; incident created and resolved | That the incident notification reached Feishu (Better Stack escalation policy) |
+
+```bash
+keel-stack verify                                   # plan only
+keel-stack verify --service billing-api --yes       # send everything
+keel-stack verify --capability errors --yes --json  # one capability, JSON (exit 1 if an automatic step failed)
+```

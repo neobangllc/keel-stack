@@ -9,12 +9,14 @@ Also provides bidirectional Dead-Man's-Switch (/healthz + optional outbound ping
 """
 from __future__ import annotations
 
+import collections
 import datetime
 import hmac
 import http.server
 import json
 import os
 import pathlib
+import re
 import signal
 import sys
 import threading
@@ -235,6 +237,57 @@ def process_webhook(cfg: dict[str, Any], source: str, payload: dict[str, Any]) -
     return results
 
 
+# Recent Sentry webhook outcomes, keyed by event id, so `keel-stack verify` can
+# confirm the Sentry -> relay -> notify path end to end. Bounded; holds no secrets.
+SENTRY_SEEN: "collections.OrderedDict[str, dict[str, Any]]" = collections.OrderedDict()
+SENTRY_SEEN_MAX = 500
+_SENTRY_LEVELS = {"fatal": "P0", "error": "P1", "warning": "P2", "info": "P2", "debug": "P2"}
+
+
+def process_sentry_webhook(cfg: dict[str, Any], payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Sentry (legacy WebHooks plugin) issue alert -> notify card via the shared notifier."""
+    event = payload.get("event") if isinstance(payload.get("event"), dict) else {}
+    service = str(payload.get("project_slug") or payload.get("project") or "")
+    level = str(payload.get("level") or event.get("level") or "error").lower()
+    sev = _SENTRY_LEVELS.get(level, "P1")
+    route = str((cfg.get("service_routes") or {}).get(service) or ("p0_prod" if sev == "P0" else "p1_ops"))
+    title_text = str(event.get("title") or payload.get("message") or "Sentry issue")
+    tags = {str(t[0]): str(t[1]) for t in event.get("tags") or [] if isinstance(t, (list, tuple)) and len(t) == 2}
+    lines = [f"**Source**: `sentry` | **Route**: `{route}` | **Level**: `{level}`"]
+    if service:
+        lines.append(f"**Service**: `{service}`")
+    if payload.get("culprit"):
+        lines.append(f"**Culprit**: `{payload['culprit']}`")
+    if tags.get("environment"):
+        lines.append(f"**Environment**: `{tags['environment']}`")
+    if tags.get("release"):
+        lines.append(f"**Release**: `{tags['release']}`")
+    links: dict[str, str] = {}
+    if payload.get("url"):
+        links["issue"] = str(payload["url"])
+    runbook = str((cfg.get("service_runbooks") or {}).get(service, "") or cfg.get("default_runbook_url") or "").strip()
+    if runbook:
+        links["runbook"] = runbook
+    res = deliver_reliable(
+        cfg=cfg,
+        route_name=route,
+        title=f"[{sev}] [{service}] Sentry: {title_text}"[:200],
+        message="\n".join(lines),
+        severity=sev,
+        status="firing",
+        links=links,
+        meta={"source": "sentry", "service": service, "alertname": "SentryIssue", "dedup_key": f"sentry-{payload.get('id') or title_text}"},
+    )
+    res["links"] = links
+    event_id = str(event.get("event_id") or "")
+    if event_id:
+        with METRICS_LOCK:
+            SENTRY_SEEN[event_id] = {"received": True, "delivered": bool(res.get("delivered")), "route": route, "service": service}
+            while len(SENTRY_SEEN) > SENTRY_SEEN_MAX:
+                SENTRY_SEEN.popitem(last=False)
+    return [res]
+
+
 def start_deadman_thread(cfg: dict[str, Any], stop_event: threading.Event) -> None:
     dm = cfg.get("deadman") or {}
     if not dm.get("enabled", True):
@@ -269,12 +322,24 @@ def start_deadman_thread(cfg: dict[str, Any], stop_event: threading.Event) -> No
 def make_handler(cfg: dict[str, Any]) -> type[http.server.BaseHTTPRequestHandler]:
     # Optional shared secret for the webhook endpoints (off when unset). Senders pass
     # `Authorization: Bearer <token>` (Alertmanager http_config.authorization,
-    # Grafana webhook contact point "Authorization header").
+    # Grafana webhook contact point "Authorization header") or, for senders that
+    # cannot set headers (Sentry webhooks), a `?token=<token>` query parameter.
     webhook_token = os.environ.get("ALERT_RELAY_WEBHOOK_TOKEN", "").strip()
+
+    def authorized(handler: http.server.BaseHTTPRequestHandler) -> bool:
+        if not webhook_token:
+            return True
+        expected = webhook_token.encode("utf-8")
+        header = str(handler.headers.get("Authorization", ""))
+        if header.startswith("Bearer ") and hmac.compare_digest(header[len("Bearer "):].encode("utf-8"), expected):
+            return True
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(handler.path).query).get("token", [""])[0]
+        return bool(query) and hmac.compare_digest(query.encode("utf-8"), expected)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
-            sys.stderr.write(f"[alert-relay] {self.address_string()} - {fmt % args}\n")
+            line = re.sub(r"token=[^&\s\"]+", "token=***", fmt % args)  # never log the shared secret
+            sys.stderr.write(f"[alert-relay] {self.address_string()} - {line}\n")
 
         def _send_json(self, code: int, body: dict[str, Any]) -> None:
             raw = json.dumps(body).encode("utf-8")
@@ -325,20 +390,28 @@ def make_handler(cfg: dict[str, Any]) -> type[http.server.BaseHTTPRequestHandler
                 self.wfile.write(body)
                 return
 
+            if path.startswith("/verify/sentry/"):
+                # `keel-stack verify` asks whether a Sentry test event reached the relay
+                # and was delivered. Same auth as the webhooks when a token is configured.
+                if not authorized(self):
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
+                with METRICS_LOCK:
+                    seen = SENTRY_SEEN.get(path[len("/verify/sentry/"):])
+                self._send_json(200, dict(seen) if seen else {"received": False, "delivered": False})
+                return
+
             self._send_json(404, {"error": "not found"})
 
         def do_POST(self) -> None:
             path = urllib.parse.urlsplit(self.path).path
-            if path not in ("/webhook/alertmanager", "/webhook/grafana"):
+            if path not in ("/webhook/alertmanager", "/webhook/grafana", "/webhook/sentry"):
                 self._send_json(404, {"error": "not found"})
                 return
-            if webhook_token:
-                supplied = str(self.headers.get("Authorization", ""))
-                expected = f"Bearer {webhook_token}"
-                if not hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
-                    self._send_json(401, {"error": "unauthorized"})
-                    return
-            source = "alertmanager" if path.endswith("alertmanager") else "grafana"
+            if not authorized(self):
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            source = path.rsplit("/", 1)[1]
             try:
                 length = int(self.headers.get("Content-Length", "0") or "0")
             except ValueError:
@@ -356,7 +429,8 @@ def make_handler(cfg: dict[str, Any]) -> type[http.server.BaseHTTPRequestHandler
                 self._send_json(400, {"error": f"invalid JSON: {exc}"})
                 return
 
-            results = process_webhook(cfg, source, payload if isinstance(payload, dict) else {})
+            body = payload if isinstance(payload, dict) else {}
+            results = process_sentry_webhook(cfg, body) if source == "sentry" else process_webhook(cfg, source, body)
             all_ok = all(r.get("delivered") for r in results) if results else True
             self._send_json(200 if all_ok else 502, {"ok": all_ok, "results": results})
 

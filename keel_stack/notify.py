@@ -121,6 +121,8 @@ def build_payload(
         link_md_parts.append(f"[Loki 日志]({link_map['loki']})")
     if link_map.get("tempo"):
         link_md_parts.append(f"[Tempo 链路]({link_map['tempo']})")
+    if link_map.get("issue"):
+        link_md_parts.append(f"[Sentry Issue]({link_map['issue']})")
     if link_map.get("runbook"):
         link_md_parts.append(f"[Runbook]({link_map['runbook']})")
     links_line = " | ".join(link_md_parts)
@@ -136,9 +138,10 @@ def build_payload(
                 "grafana": "Grafana 现场",
                 "loki": "Loki 日志",
                 "tempo": "Tempo 链路",
+                "issue": "Sentry Issue",
                 "runbook": "Runbook",
             }
-            for key in ("grafana", "loki", "tempo", "runbook"):
+            for key in ("issue", "grafana", "loki", "tempo", "runbook"):
                 if link_map.get(key):
                     actions.append(
                         {

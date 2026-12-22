@@ -25,6 +25,13 @@ All notable changes to `keel-stack` are documented in this file.
   - Where credentials are present, it verifies through provider APIs: Better Stack monitor and heartbeat coverage; the Sentry project, DSN, first event, webhook → alert-relay, new-issue alert rule and releases; and the Feishu webhook config.
   - Output is human-readable Chinese text or `--json`. `--fail-on` makes it usable as a CI gate. It is read-only and never prints credentials.
 
+- **`keel-stack verify` (experimental): end-to-end proof that alerts arrive.** It is dry-run unless `--yes` is given.
+  - Feishu: a test card through the shared notifier, with the receipt checked.
+  - Sentry: a test error via the DSN, confirmed ingested through the API, then confirmed delivered to Feishu by alert-relay.
+  - Better Stack: monitor state, plus a test incident that is opened and auto-resolved.
+  - Steps that can't be confirmed automatically are marked as manual checks.
+- alert-relay: `POST /webhook/sentry` (Sentry issue → Feishu card with a Sentry Issue button), `GET /verify/sentry/<event_id>`, and `?token=` as an alternative to the Bearer header. The access log redacts tokens.
+
 ### Deprecated
 - `collectors.node_exporter` is ignored now and **will be removed in the next release**. Delete it from `stack.yml`, or the schema will reject it after that release.
 
