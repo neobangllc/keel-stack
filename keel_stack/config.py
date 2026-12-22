@@ -381,10 +381,20 @@ def resolve_config(raw_cfg: dict[str, Any]) -> dict[str, Any]:
     for preset_name in presets:
         if preset_name in PRESETS:
             eff = deep_merge(eff, PRESETS[preset_name])
+    preset_eff = copy.deepcopy(eff)
 
     # Apply explicit user overrides (excluding None top-level placeholders)
     user_override = {k: v for k, v in raw_cfg.items() if v is not None}
     eff = deep_merge(eff, user_override)
+
+    # A preset's external_endpoint belongs to the provider that preset chose
+    # (e.g. cloud-hybrid's otlp-external placeholder). If the user switches the
+    # slot to another provider without giving an endpoint, fall back to that
+    # provider's own default instead of leaking the placeholder into it.
+    for slot in ("metrics", "traces", "logs"):
+        user_slot = raw_cfg.get(slot) if isinstance(raw_cfg.get(slot), dict) else {}
+        if "external_endpoint" not in user_slot and eff[slot].get("provider") != preset_eff[slot].get("provider"):
+            eff[slot]["external_endpoint"] = DEFAULT_CONFIG[slot]["external_endpoint"]
 
     # Ensure default routes are always present while respecting overrides
     merged_routes = dict(DEFAULT_ROUTES)

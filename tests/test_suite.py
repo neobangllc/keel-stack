@@ -254,6 +254,36 @@ def test_multi_provider_rendering_and_compose() -> None:
                 ok, out = docker_compose_config_ok(tdir / "generated" / "docker-compose.yml")
                 check(f"[{label}] real `docker compose config --quiet`", ok, out)
 
+    # Regression: cloud-hybrid's otlp-external placeholder endpoints must not leak into
+    # other providers the user switches to without giving an endpoint.
+    leak_eff = resolve_config(
+        {
+            "version": 1,
+            "presets": ["cloud-hybrid"],
+            "metrics": {"provider": "aws-amp", "aws_region": "ap-southeast-1"},
+            "traces": {"provider": "honeycomb"},
+            "logs": {"provider": "aliyun-sls", "aliyun_project": "p1", "aliyun_logstore": "l1"},
+        }
+    )
+    leak_otel = yaml.safe_load(render_all(leak_eff, REPO_ROOT)[0]["otel/otel-collector.yaml"])
+    leak_exp = leak_otel["exporters"]
+    check(
+        "cloud-hybrid placeholder endpoint not leaked into honeycomb",
+        leak_exp["otlp/honeycomb"]["endpoint"] == "api.honeycomb.io:443",
+        str(leak_exp["otlp/honeycomb"]),
+    )
+    check(
+        "cloud-hybrid placeholder endpoint not leaked into aws-amp / aliyun-sls",
+        "otlp.example.com" not in yaml.safe_dump(leak_exp),
+        yaml.safe_dump(leak_exp),
+    )
+    kept_eff = resolve_config({"version": 1, "presets": ["cloud-hybrid"], "traces": {"provider": "honeycomb", "external_endpoint": "api.eu1.honeycomb.io:443"}})
+    check(
+        "explicit external_endpoint still honored after provider switch",
+        kept_eff["traces"]["external_endpoint"] == "api.eu1.honeycomb.io:443"
+        and kept_eff["metrics"]["external_endpoint"] == "https://otlp.example.com/v1/metrics",
+    )
+
     # Verify PII scrub covers all 12 sensitive keys
     full_eff = resolve_config({"version": 1, "presets": ["full-oss"]})
     full_files, _ = render_all(full_eff, REPO_ROOT)
