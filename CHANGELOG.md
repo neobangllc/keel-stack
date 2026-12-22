@@ -39,6 +39,8 @@ All notable changes to `keel-stack` are documented in this file.
 
   It is dry-run by default (prints the plan), changes Sentry only with `--apply`, and is idempotent. Credentials come from the environment only and the relay token is never printed.
 
+- Docs: README positioning rewritten for the new direction (declare → doctor → setup → verify on hosted services; self-hosted stack optional). Added `docs/startup-quickstart.md`, a 10-minute startup guide in Chinese.
+
 ### Deprecated
 - `collectors.node_exporter` is ignored now and **will be removed in the next release**. Delete it from `stack.yml`, or the schema will reject it after that release.
 

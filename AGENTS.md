@@ -1,9 +1,9 @@
 # AGENTS.md — `keel-stack` Repository Guide
 
 ## Purpose & Boundary
-`keel-stack` is the cloud-agnostic Docker runtime health and observability companion to `keel`.
+`keel-stack` is the assembly manual + checkup sheet for service health, the runtime companion to `keel`. Teams buy hosted services (Sentry, Better Stack, Feishu). keel-stack declares which provider covers each capability (`health.yml`), checks what is connected (`doctor`), wires what it can (`setup`, dry-run unless `--apply`), and proves alerts arrive (`verify`, dry-run unless `--yes`). The self-hosted OTel / VictoriaMetrics / Grafana stack is an optional free option.
 - **`keel`** owns GitHub code quality, CI gates, architecture boundaries, release workflows, and vendor-agnostic observability contracts (A / B / C).
-- **`keel-stack`** owns the runtime observability bus (OpenTelemetry Collector + Grafana), 6 pluggable storage/alerting slots, Docker Compose orchestration, `alert-relay`, and drop-in SaaS language starters.
+- **`keel-stack`** owns the health contract and the doctor / setup / verify commands (`keel_stack/doctor.py`, `setup.py`, `verify.py`, provider clients in `keel_stack/vendors/`), plus the optional runtime observability bus (OpenTelemetry Collector + Grafana), 6 pluggable storage/alerting slots, Docker Compose orchestration, `alert-relay`, and drop-in SaaS language starters.
 
 ## Directory Layout
 - `.keel-stack/schema.json` — Draft-07 JSON Schema for root `stack.yml`. Keep in lockstep with `keel_stack/config.py`.
@@ -28,6 +28,11 @@
    - Contract A: `ops/keel-alert-rules.yml` metric names (`http_server_requests_total`, `http_server_request_duration_seconds_bucket`) and `service` label mapping in OTel Collector.
    - Contract B: Grafana dashboard deployment annotations query tag `deploy` (plus `deployment`, `release`).
    - Contract C: Standard PromQL `/api/v1/query` endpoint with optional Bearer token auth via Caddy.
+
+## Provider API rules
+- Credentials come from environment variables only; never write them to files or print them (tests assert this).
+- Anything that changes a provider must be dry-run by default (`--apply` / `--yes`).
+- Tests mock every provider API (`tests/mock_vendors.py`); never call external services from tests.
 
 ## Verification Before Commit
 Run `bash tests/run.sh` and ensure 100% of checks pass (including real `docker compose config --quiet` checks and linkcheck). Upstream binary validation (`promtool`, `amtool`, `blackbox_exporter`, `otelcol-contrib validate`) is skipped locally when the tools are missing; install them with `bash tests/install_upstream_tools.sh <dir>` and put `<dir>` on `PATH` to run it. CI always requires it.
