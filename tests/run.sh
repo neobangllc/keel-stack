@@ -7,7 +7,7 @@ cd "$ROOT_DIR"
 echo "==> Running keel-stack automated test suite"
 
 # Ensure executables have +x
-chmod +x bin/keel-stack install.sh tests/run.sh tests/test_suite.py tests/test_health.py tests/linkcheck.py tests/upstream_validate.py tests/install_upstream_tools.sh
+chmod +x bin/keel-stack install.sh tests/run.sh tests/test_suite.py tests/test_health.py tests/test_doctor.py tests/linkcheck.py tests/upstream_validate.py tests/install_upstream_tools.sh
 
 # 1. Shell script syntax checks
 echo "==> Shell syntax checks"
@@ -23,6 +23,9 @@ python3 tests/test_suite.py
 
 # 2b. Service health contract / engine tests
 python3 tests/test_health.py
+
+# 2c. Health checkup (doctor) against mocked provider APIs
+python3 tests/test_doctor.py
 
 # 3. Run root stack.yml sync + check (and clean up generated/ afterward if untracked)
 echo ""
