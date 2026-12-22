@@ -183,6 +183,31 @@ def main() -> int:
 
             txt = run()
             check("human output is Chinese and dry-run by default", "dry-run" in txt.stdout and "计划" in txt.stdout)
+
+            # Preview without any credentials: show the plan and what to set first, not a wall of failures.
+            env_nc = {k: v for k, v in env.items() if not k.startswith(("SENTRY_", "BETTERSTACK_", "ALERT_WEBHOOK", "ALERT_RELAY"))}
+            calls_before, msgs_before = len(state.calls), len(state.feishu_messages)
+            p_nc = subprocess.run([CLI, "verify", "--json"], cwd=str(tdir), env=env_nc, capture_output=True, text=True)
+            rep = json.loads(p_nc.stdout)
+            by = {r["capability"]: [(s["name"], s["status"]) for s in r["steps"]] for r in rep["results"]}
+            check(
+                "dry-run without credentials: exit 0, each capability lists a ⛔ prerequisite and then its planned steps",
+                p_nc.returncode == 0 and rep["blocked"] and not rep["failed"]
+                and all(steps[0][1] == "blocked" and any(st == "planned" for _, st in steps[1:]) for steps in by.values())
+                and [n for n, st in by["uptime"] if st == "planned"] == ["监控 liveness", "监控 readiness", "测试事件"],
+                json.dumps(by, ensure_ascii=False)[:600],
+            )
+            check("dry-run without credentials calls nothing", len(state.calls) == calls_before and len(state.feishu_messages) == msgs_before)
+            txt_nc = subprocess.run([CLI, "verify"], cwd=str(tdir), env=env_nc, capture_output=True, text=True).stdout
+            check("dry-run without credentials: text tells to set the ⛔ items before --yes", "⛔ 执行前需要" in txt_nc and "再加 --yes" in txt_nc, txt_nc[-300:])
+            p_nc = subprocess.run([CLI, "verify", "--yes", "--capability", "notify", "--json"], cwd=str(tdir), env=env_nc, capture_output=True, text=True)
+            rep = json.loads(p_nc.stdout)
+            check(
+                "--yes without credentials: the missing prerequisite is a failure, exit 1, nothing sent",
+                p_nc.returncode == 1 and rep["results"][0]["steps"] == [{"name": "飞书 webhook", "status": "failed", "detail": "ALERT_WEBHOOK_P0_PROD 未设置"}]
+                and len(state.feishu_messages) == msgs_before,
+                p_nc.stdout[:400],
+            )
             outs = "".join(x for x in (dry.stdout, dry.stderr, txt.stdout, p.stdout, p.stderr))
             check(
                 "no credentials, relay token or webhook URL in output",

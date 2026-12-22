@@ -2,6 +2,13 @@
 
 All notable changes to `keel-stack` are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- `keel-stack verify` without `--yes` now prints the plan even when credentials are missing. Missing prerequisites are marked ⛔ ("set this before `--yes`") instead of failing, and the dry-run exits 0. With `--yes` they still fail. `uptime` is skipped for services without probes.
+- `keel-stack setup sentry-feishu` reports missing credentials and a missing `relay_url` together, and a dry-run still shows the planned steps. Services that share one Sentry project are wired once instead of once per service.
+- `keel-stack doctor` adds `level_if_verified`: the level reached if every unverified capability turns out connected. The text report shows it next to the current level. A worker with heartbeats but no probes gets a hint that heartbeats do not replace probes yet.
+
 ## [0.2.0] - 2026-12-22
 
 keel-stack is now **the assembly manual and checkup sheet for service health**. Teams buy hosted services (Sentry, Better Stack, Feishu). keel-stack:

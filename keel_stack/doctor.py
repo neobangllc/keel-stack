@@ -103,6 +103,11 @@ def _check_uptime(svc: dict[str, Any], eff: dict[str, Any], res: CapResult, clie
     if not probes:
         res.summary = "没有声明探针地址"
         res.next_steps.append("在 health.yml 的 probes.readiness（或 liveness）写上 /healthz 地址")
+        if svc["heartbeats"]:
+            res.next_steps.append(
+                "没有 HTTP 端口的后台程序：目前心跳不能代替拨测。可以把一个能反映它是否在干活的公开状态接口"
+                "（例如另一个服务提供的任务健康检查）写成 probes.readiness"
+            )
         return res
     if res.provider == "keel-stack":
         ok = (eff.get("probes") or {}).get("provider") == "blackbox"
@@ -251,10 +256,10 @@ def _check_deploy_markers(svc: dict[str, Any], eff: dict[str, Any], res: CapResu
     return res
 
 
-def _achieved_level(results: dict[str, CapResult]) -> str | None:
+def _achieved_level(results: dict[str, CapResult], counts: tuple[str, ...] = ("ok", "n/a")) -> str | None:
     reached = None
     for lv in LEVELS:
-        if all(results[c].status in ("ok", "n/a") for c in capabilities_for_level(lv)):
+        if all(results[c].status in counts for c in capabilities_for_level(lv)):
             reached = lv
         else:
             break
@@ -306,6 +311,9 @@ def diagnose(eff: dict[str, Any], base_dir: pathlib.Path, only: str | None = Non
                 "tier": svc["tier"],
                 "target_level": svc["level"],
                 "achieved_level": _achieved_level(results),
+                # Highest level reachable if every unverified capability turns out connected:
+                # tells "blocked only by missing credentials" apart from "really not connected".
+                "level_if_verified": _achieved_level(results, ("ok", "n/a", "unverified")),
                 "capabilities": [asdict(r) for r in results.values()],
             }
         )
@@ -326,6 +334,9 @@ def render_text(report: dict[str, Any]) -> str:
         lines.append("没有被管理的服务：在 stack.yml services[] 里给服务加 tier 或 health_file。")
     for s in report["services"]:
         reached = s["achieved_level"] or "未达到 L0"
+        ceiling = s.get("level_if_verified")
+        if ceiling and ceiling != s["achieved_level"]:
+            reached += f"（有未核实项：补齐凭据后最高可能 {ceiling}）"
         lines.append(f"━━ {s['name']}  [{s['tier']}]  目标 {s['target_level']} · 当前 {reached}")
         for c in s["capabilities"]:
             req = "" if c["required"] else "（目标等级不要求）"
