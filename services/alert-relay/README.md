@@ -1,0 +1,17 @@
+# keel-stack `alert-relay`
+
+Lightweight Python 3 standard-library alert router and reliable notification relay.
+
+## Endpoints
+
+- `POST /webhook/alertmanager` — Alertmanager v4 webhook receiver
+- `POST /webhook/grafana` — Grafana Unified Alerting webhook receiver
+- `GET /healthz` / `GET /readyz` — Liveness & Dead-Man's-Switch probe endpoint (for `keel` `probes.yml`)
+- `GET /metrics` — Prometheus/VictoriaMetrics metrics (`keel_alert_relay_deliveries_total`, `keel_alert_relay_up`)
+
+## Features
+
+- Tiered routing (`P0` -> `p0_prod`, `P1` -> `p1_ops`, or explicit `route` label)
+- Enriches alert cards with clickable 5-minute time-window deep links to **Grafana**, **Loki**, **Tempo**, and **Runbook**
+- Strict Feishu receipt verification (`code == 0` / `StatusCode == 0`), optional HMAC-SHA256 signing (`FEISHU_SIGN_SECRET`), exponential backoff retries, and `ALERT_WEBHOOK_FALLBACK` failover
+- Optional outbound Dead-Man's-Switch heartbeat pings (`DEADMAN_HEARTBEAT_URL`)
