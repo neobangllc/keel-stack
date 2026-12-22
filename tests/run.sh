@@ -7,14 +7,15 @@ cd "$ROOT_DIR"
 echo "==> Running keel-stack automated test suite"
 
 # Ensure executables have +x
-chmod +x bin/keel-stack install.sh tests/run.sh tests/test_suite.py tests/linkcheck.py
+chmod +x bin/keel-stack install.sh tests/run.sh tests/test_suite.py tests/linkcheck.py tests/upstream_validate.py tests/install_upstream_tools.sh
 
 # 1. Shell script syntax checks
 echo "==> Shell syntax checks"
 bash -n bin/keel-stack
 bash -n install.sh
 bash -n tests/run.sh
-echo "  [PASS] bash -n on bin/keel-stack, install.sh, tests/run.sh"
+bash -n tests/install_upstream_tools.sh
+echo "  [PASS] bash -n on bin/keel-stack, install.sh, tests/run.sh, tests/install_upstream_tools.sh"
 
 # 2. Run main Python test suite (schema, multi-provider rendering, real docker compose config,
 #    CLI lifecycle, Contracts A/B/C, live HTTP mock alert-relay & notify-test, guardrails, starters)
@@ -28,7 +29,14 @@ echo "==> Verifying root stack.yml end-to-end"
 ./bin/keel-stack status --json >/dev/null
 echo "  [PASS] root stack.yml sync + check --strict + status --json"
 
-# 4. Run documentation linkcheck
+# 4. Validate rendered configs with real upstream binaries (promtool, amtool,
+#    blackbox_exporter, otelcol-contrib). Skips missing tools locally; CI sets
+#    KEEL_STACK_REQUIRE_UPSTREAM=1 after running tests/install_upstream_tools.sh.
+echo ""
+echo "==> Validating rendered configs with upstream binaries"
+python3 tests/upstream_validate.py
+
+# 5. Run documentation linkcheck
 echo ""
 echo "==> Running markdown linkcheck"
 python3 tests/linkcheck.py

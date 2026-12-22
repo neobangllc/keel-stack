@@ -73,6 +73,78 @@ def docker_compose_config_ok(compose_file: pathlib.Path, extra_files: list[pathl
     return proc.returncode == 0, (proc.stderr or proc.stdout).strip()
 
 
+# Provider matrix shared with tests/upstream_validate.py.
+PROVIDER_COMBOS: list[tuple[str, dict[str, Any]]] = [
+    ("preset: minimal", {"version": 1, "name": "t-min", "presets": ["minimal"]}),
+    ("preset: full-oss", {"version": 1, "name": "t-full", "presets": ["full-oss"]}),
+    (
+        "preset: full-oss + saas-pg-redis + secure-ingress",
+        {
+            "version": 1,
+            "name": "t-prod",
+            "presets": ["full-oss", "saas-pg-redis", "secure-ingress"],
+            "ingress": {"provider": "caddy", "domain": "obs.test.local"},
+        },
+    ),
+    ("preset: cloud-hybrid", {"version": 1, "name": "t-cloud", "presets": ["cloud-hybrid"]}),
+    (
+        "alt-oss: prometheus + jaeger + clickhouse + uptime-kuma + slack",
+        {
+            "version": 1,
+            "name": "t-alt-oss",
+            "presets": ["minimal"],
+            "metrics": {"provider": "prometheus", "retention": "15d"},
+            "traces": {"provider": "jaeger", "retention": "5d"},
+            "logs": {"provider": "clickhouse", "retention": "10d"},
+            "errors": {"provider": "sentry-external"},
+            "probes": {"provider": "uptime-kuma"},
+            "notify": {"provider": "slack"},
+        },
+    ),
+    (
+        "cloud-mix: aws-amp + honeycomb + aliyun-sls + pagerduty",
+        {
+            "version": 1,
+            "name": "t-aws",
+            "presets": ["cloud-hybrid"],
+            "metrics": {"provider": "aws-amp", "aws_region": "ap-southeast-1"},
+            "traces": {"provider": "honeycomb"},
+            "logs": {"provider": "aliyun-sls", "aliyun_project": "p1", "aliyun_logstore": "l1"},
+            "notify": {"provider": "pagerduty"},
+        },
+    ),
+    (
+        "cloud-mix: datadog all-in-one + webhook + extra_otel_exporters",
+        {
+            "version": 1,
+            "name": "t-dd",
+            "presets": ["cloud-hybrid"],
+            "metrics": {"provider": "datadog"},
+            "traces": {"provider": "datadog"},
+            "logs": {"provider": "datadog"},
+            "notify": {"provider": "webhook"},
+            "extensions": {
+                "extra_otel_exporters": {"debug/custom": {"verbosity": "basic"}},
+                "extra_otel_pipelines": {"metrics": ["debug/custom"]},
+            },
+        },
+    ),
+    (
+        "cloud-mix: grafana-cloud + alertmanager",
+        {
+            "version": 1,
+            "name": "t-gcloud",
+            "presets": ["cloud-hybrid"],
+            "metrics": {"provider": "grafana-cloud"},
+            "traces": {"provider": "grafana-cloud"},
+            "logs": {"provider": "none"},
+            "probes": {"provider": "none"},
+            "notify": {"provider": "alertmanager"},
+        },
+    ),
+]
+
+
 # ---------------------------------------------------------------------------
 # 1. JSON Schema validation (valid presets/examples + invalid rejections)
 # ---------------------------------------------------------------------------
@@ -115,77 +187,8 @@ def test_multi_provider_rendering_and_compose() -> None:
     has_docker = shutil.which("docker") is not None
     check("docker CLI available for real compose config", has_docker)
 
-    combos: list[tuple[str, dict[str, Any]]] = [
-        ("preset: minimal", {"version": 1, "name": "t-min", "presets": ["minimal"]}),
-        ("preset: full-oss", {"version": 1, "name": "t-full", "presets": ["full-oss"]}),
-        (
-            "preset: full-oss + saas-pg-redis + secure-ingress",
-            {
-                "version": 1,
-                "name": "t-prod",
-                "presets": ["full-oss", "saas-pg-redis", "secure-ingress"],
-                "ingress": {"provider": "caddy", "domain": "obs.test.local"},
-            },
-        ),
-        ("preset: cloud-hybrid", {"version": 1, "name": "t-cloud", "presets": ["cloud-hybrid"]}),
-        (
-            "alt-oss: prometheus + jaeger + clickhouse + uptime-kuma + slack",
-            {
-                "version": 1,
-                "name": "t-alt-oss",
-                "presets": ["minimal"],
-                "metrics": {"provider": "prometheus", "retention": "15d"},
-                "traces": {"provider": "jaeger", "retention": "5d"},
-                "logs": {"provider": "clickhouse", "retention": "10d"},
-                "errors": {"provider": "sentry-external"},
-                "probes": {"provider": "uptime-kuma"},
-                "notify": {"provider": "slack"},
-            },
-        ),
-        (
-            "cloud-mix: aws-amp + honeycomb + aliyun-sls + pagerduty",
-            {
-                "version": 1,
-                "name": "t-aws",
-                "presets": ["cloud-hybrid"],
-                "metrics": {"provider": "aws-amp", "aws_region": "ap-southeast-1"},
-                "traces": {"provider": "honeycomb"},
-                "logs": {"provider": "aliyun-sls", "aliyun_project": "p1", "aliyun_logstore": "l1"},
-                "notify": {"provider": "pagerduty"},
-            },
-        ),
-        (
-            "cloud-mix: datadog all-in-one + webhook + extra_otel_exporters",
-            {
-                "version": 1,
-                "name": "t-dd",
-                "presets": ["cloud-hybrid"],
-                "metrics": {"provider": "datadog"},
-                "traces": {"provider": "datadog"},
-                "logs": {"provider": "datadog"},
-                "notify": {"provider": "webhook"},
-                "extensions": {
-                    "extra_otel_exporters": {"debug/custom": {"verbosity": "basic"}},
-                    "extra_otel_pipelines": {"metrics": ["debug/custom"]},
-                },
-            },
-        ),
-        (
-            "cloud-mix: grafana-cloud + alertmanager",
-            {
-                "version": 1,
-                "name": "t-gcloud",
-                "presets": ["cloud-hybrid"],
-                "metrics": {"provider": "grafana-cloud"},
-                "traces": {"provider": "grafana-cloud"},
-                "logs": {"provider": "none"},
-                "probes": {"provider": "none"},
-                "notify": {"provider": "alertmanager"},
-            },
-        ),
-    ]
 
-    for label, cfg in combos:
+    for label, cfg in PROVIDER_COMBOS:
         with tempfile.TemporaryDirectory(prefix="keel-stack-test-") as td:
             tdir = pathlib.Path(td)
             errs = validate_against_schema(cfg)
