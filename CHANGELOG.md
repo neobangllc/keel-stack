@@ -20,6 +20,8 @@ All notable changes to `keel-stack` are documented in this file.
 - **Better Stack is wired automatically.** For every probe URL no monitor covers, `apply` creates a monitor named `keel-stack: <service> <probe>`, checked every 180 s (critical / standard) or 300 s (best-effort), or at `providers.uptime.check_frequency`. For every declared heartbeat it creates `keel-stack: <name>`, with period + grace = `max_age`. It unpauses and re-times the monitors / heartbeats it created, and deletes them with `--prune` once they are no longer declared. Hand-made monitors and heartbeats count as coverage and are never touched.
 - **Credential references.** The optional `credentials:` block in `stack.yml` accepts only `${VAR}` references. Values come from the environment, or from `.env` next to `stack.yml`; doctor, verify, plan and apply all read `.env`.
 
+- Docs: README (both languages) and the startup guide now walk through YAML → `plan` → `apply` → `verify`. `examples/startup.stack.yml` is in hosted-only mode and includes a worker. The roadmap (`docs/health-contract.md` §11) lists what is not done yet: `init` (generating the YAML from a repository) and deploying alert-relay automatically.
+
 ### Fixed
 - `ALERT_RELAY_WEBHOOK_TOKEN` is passed to alert-relay in the generated Compose. Self-hosted Alertmanager (bearer token from a file written at container start) and Grafana (`?token=` expanded from its environment) send it too, so setting the token no longer breaks self-hosted alerts.
 

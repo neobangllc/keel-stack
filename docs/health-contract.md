@@ -266,3 +266,13 @@ The Sentry token needs `project:read`, `project:write`, `org:read`, plus `team:r
 **`keel-stack setup sentry-feishu`** still works, but is now an alias: without `--apply` it runs `plan --provider sentry`, and with `--apply` it runs `apply --provider sentry --yes`. It prints a hint to switch.
 
 **`keel-stack doctor`** is the checkup view of the same state: it shows the level each service reaches (L0–L3), and `plan` includes that summary.
+
+## 11. Not yet / roadmap
+
+| Not in this version | Today |
+|---|---|
+| `keel-stack init` scanning a repository (entry points, health endpoints, Sentry SDK, scheduled jobs) to generate `stack.yml` and `health.yml` | Write them by hand; `keel` will generate `health.yml` later |
+| Deploying alert-relay for you (it has to be reachable from Sentry) | `keel-stack sync` renders it (hosted-only mode renders only it); run it with `keel-stack up` or your own platform |
+| Wiring Better Stack's escalation policy to Feishu | Manual item in the plan; `verify --capability uptime --yes` proves it |
+| Creating Sentry releases | Manual item in the plan; add `sentry-cli releases` / `getsentry/action-release` to the release job |
+| Plugins for other providers (Slack, PagerDuty, UptimeRobot, …) | Declaration only |

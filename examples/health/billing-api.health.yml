@@ -5,6 +5,7 @@ version: 1
 service:
   name: billing-api            # OpenTelemetry service.name
   namespace: payments          # OpenTelemetry service.namespace
+  kind: api                    # api | worker | cron
   tier: critical               # critical | standard | best-effort
   level: L3                    # target onboarding level (L0-L3)
   owner: team-payments
