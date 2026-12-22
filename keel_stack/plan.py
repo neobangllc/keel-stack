@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .doctor import _pad
-from .health.model import load_service_health, origin_label
+from .health.model import load_service_health, origin_label, render_source_lines, source_report
 from .providers import ACTION_LABEL, ACTIONS, REGISTRY, WRITE_ACTIONS, Blocked, Change, Context, Provider
 from .vendors.http import VendorError
 
@@ -32,6 +32,8 @@ class ProviderPlan:
 class Plan:
     providers: list[ProviderPlan]
     levels: list[dict[str, Any]] = field(default_factory=list)
+    # stack.yml health_sources: files found per entry, and files that were not found / not readable.
+    sources: dict[str, Any] = field(default_factory=lambda: {"entries": [], "issues": []})
 
     def changes(self) -> list[Change]:
         return [c for pp in self.providers for c in pp.changes]
@@ -47,9 +49,9 @@ class Plan:
 
     @property
     def drift(self) -> bool:
-        """Something to do, or a provider whose state could not be read."""
+        """Something to do, a provider whose state could not be read, or a health.yml source problem."""
         s = self.summary()
-        return bool(s["create"] or s["update"] or s["delete"] or s["blocked"] or s["unknown"] or s["error"])
+        return bool(s["create"] or s["update"] or s["delete"] or s["blocked"] or s["unknown"] or s["error"] or self.sources["issues"])
 
 
 def build_plan(
@@ -86,7 +88,7 @@ def build_plan(
         except VendorError as exc:
             pp.changes = [provider.change("error", f"{provider.title} API", str(exc), [s["name"] for s in provider.services()])]
         plans.append(pp)
-    plan = Plan(plans)
+    plan = Plan(plans, sources=source_report(eff, base_dir))
     if with_levels:
         plan.levels = _levels(eff, base_dir, only_service)
     return plan
@@ -117,11 +119,15 @@ def to_dict(plan: Plan) -> dict[str, Any]:
         "summary": plan.summary(),
         "drift": plan.drift,
         "levels": plan.levels,
+        "sources": plan.sources,
     }
 
 
 def render_text(plan: Plan, head: str) -> str:
     lines = [head, ""]
+    src = render_source_lines(plan.sources)
+    if src:
+        lines.extend([*src, ""])
     if not plan.providers:
         lines.append("没有需要服务商的声明：在 stack.yml 的 providers 或 health.yml 里声明用哪家服务。")
     for pp in plan.providers:
@@ -143,6 +149,7 @@ def render_text(plan: Plan, head: str) -> str:
     lines.append(
         f"计划：新建 {s['create']} · 修改 {s['update']} · 删除 {s['delete']} · 不再声明 {s['orphan']} · "
         f"需人工 {s['manual']} · 无法确认 {s['blocked'] + s['unknown']} · 出错 {s['error']} · 已就绪 {s['ok']}"
+        + (f" · health.yml 来源问题 {len(plan.sources['issues'])}" if plan.sources["issues"] else "")
     )
     return "\n".join(lines)
 

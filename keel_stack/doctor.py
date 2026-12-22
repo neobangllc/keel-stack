@@ -21,7 +21,7 @@ import unicodedata
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from .health.model import CAPABILITIES, LEVELS, load_service_health, origin_label, required_capabilities, sentry_tag
+from .health.model import CAPABILITIES, LEVELS, load_service_health, origin_label, render_source_lines, required_capabilities, sentry_tag, source_report
 from .vendors import betterstack, feishu, sentry
 from .vendors.http import VendorError
 
@@ -337,6 +337,7 @@ def diagnose(eff: dict[str, Any], base_dir: pathlib.Path, only: str | None = Non
         "offline": offline,
         "services": out_services,
         "summary": totals,
+        "sources": source_report(eff, base_dir),
     }
 
 
@@ -352,6 +353,9 @@ def _pad(text: str, width: int) -> str:
 def render_text(report: dict[str, Any]) -> str:
     env_steps: dict[str, str] = {}
     lines = [f"keel-stack 体检报告（stack: {report['stack']}）" + ("  [离线：只看声明]" if report["offline"] else ""), ""]
+    src = render_source_lines(report.get("sources") or {"entries": [], "issues": []})
+    if src:
+        lines.extend([*src, ""])
     if not report["services"]:
         lines.append("没有被管理的服务：在 stack.yml services[] 里给服务加 tier 或 health_file。")
     for s in report["services"]:

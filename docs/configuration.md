@@ -42,6 +42,7 @@ Presets are applied in order before explicit overrides in `stack.yml`:
 - **`collectors`**:
   - `cadvisor`, `postgres`, `redis`, `cron_heartbeat`, `cron_max_age_seconds` (`node_exporter` is deprecated and ignored: host monitoring is out of scope)
 - **`services`**: List of onboarded SaaS services (`name`, `health_url`, `ready_url`, `metrics_scrape_target`, `alert_route`, `runbook_url`, `keel_alert_rules`, `slo`).
+- **`health_sources`**: health.yml files from many service repos at once (files, directories or globs relative to `stack.yml`, e.g. `../services/*/ops/health.yml`). Every file found becomes a managed service; files that are missing or have the wrong format version are skipped and listed by `keel-stack plan`. See [health contract §1](health-contract.md#1-where-a-declaration-lives).
 - **`extensions`**:
   - `extra_scrape_configs`: Extra Prometheus/VictoriaMetrics scrape jobs
   - `extra_alert_rules_dirs`: Directories of custom `*.yml` alert rule files
