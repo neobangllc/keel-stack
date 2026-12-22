@@ -1,0 +1,24 @@
+# keel.yml of the invoice-worker service repo (a background worker, no HTTP port).
+# Field names of `service`: see the note in ../orders-api/keel.yml.
+version: 1
+presets:
+  - python-service
+  - feishu-alerts
+  - production-service
+
+service:
+  name: invoice-worker
+  kind: worker                      # no HTTP port: its heartbeat proves it is alive
+  tier: standard                    # alerts go to p1_ops
+  level: L3
+  owner: team-billing
+  sentry:
+    project: acme-backend
+    tag_key: server_name
+  heartbeats:
+    - { name: invoice-worker-loop, max_age: 15m }
+  observability:
+    sentry_release: true
+  post_deploy:
+    soak: 10m
+    max_new_sentry_issues: 0

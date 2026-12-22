@@ -71,4 +71,4 @@ SaaS Services (Go / Node / Python / Any OTel SDK)
 ## Next Reading
 - [Configuration Reference](configuration.md)
 - [Switching Providers (6 Pluggable Slots)](providers.md)
-- [Integrating with `keel` (Contracts A / B / C)](keel-integration.md)
+- [Integrating with `keel` (keel.yml → health.yml; PromQL contracts A / B / C as the self-hosted option)](keel-integration.md)

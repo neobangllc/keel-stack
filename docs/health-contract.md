@@ -305,10 +305,10 @@ The Sentry token needs `project:read`, `project:write`, `org:read`, plus `team:r
 
 | Not in this version | Today |
 |---|---|
-| `keel-stack init` scanning a repository (entry points, health endpoints, Sentry SDK, scheduled jobs) to generate `stack.yml` and `health.yml` | Write them by hand; `keel` will generate `health.yml` later |
+| `keel-stack init` scanning a repository (entry points, health endpoints, Sentry SDK, scheduled jobs) to generate `stack.yml` and `health.yml` | `keel` generates `health.yml` from `keel.yml` once its generator ships ([`examples/keel-e2e/`](../examples/keel-e2e/README.md)); until then write it by hand in the same format |
 | Deploying alert-relay for you (it has to be reachable from Sentry) | `keel-stack sync` renders it (hosted-only mode renders only it); run it with `keel-stack up` or your own platform |
 | Wiring Better Stack's escalation policy to Feishu | Manual item in the plan; `verify --capability uptime --yes` proves it |
-| Creating Sentry releases | Manual item in the plan; add `sentry-cli releases` / `getsentry/action-release` to the release job |
+| Creating Sentry releases | keel's release job registers them ([keel integration](keel-integration.md)); without keel, a manual item in the plan: add `sentry-cli releases` / `getsentry/action-release` to the release job |
 | Plugins for other providers (Slack, PagerDuty, UptimeRobot, …) | Declaration only |
 
 ## 12. Versions and compatibility

@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../../.keel-stack/schema.json
+# stack.yml of the operations repo. It never repeats what a service declares:
+# each service repo's keel.yml generates its ops/health.yml, and
+# health_sources below picks all of them up.
+#
+# No presets = hosted-only mode: `keel-stack sync` renders only alert-relay
+# (it turns Sentry alerts into Feishu cards).
+version: 1
+name: acme
+
+# Which provider covers each capability, for every service.
+providers:
+  errors:
+    provider: sentry           # SENTRY_AUTH_TOKEN, SENTRY_ORG (SENTRY_TEAM to create the project)
+    team: backend
+  uptime: betterstack          # BETTERSTACK_API_TOKEN
+  heartbeat: betterstack
+  deploy_markers: sentry       # releases registered by keel's release.yml
+  notify:
+    provider: feishu           # critical -> p0_prod (ALERT_WEBHOOK_P0_PROD), others -> p1_ops (ALERT_WEBHOOK_P1_OPS)
+    relay_url: https://relay.example.com
+
+# Every service repo checked out next to this one (../<repo>/ops/health.yml).
+# Missing files and wrong format versions are listed by `keel-stack plan`.
+health_sources:
+  - ../*/ops/health.yml
+
+# Operations-only additions by service name (the generated file wins where both set a field).
+services:
+  - name: invoice-worker
+    runbook: https://docs.example.com/runbooks/invoice-worker

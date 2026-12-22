@@ -143,7 +143,7 @@ SaaS Apps ──OTLP──► [Caddy TLS+Auth] ──► OTel Collector (memory_
 1. **Boot `keel-stack`**: `keel-stack init --preset full-oss && cp .env.example .env && keel-stack check && keel-stack up`
 2. **Add 5 env lines to your app Compose**: copy [`starters/docker-compose.app-snippet.yml`](starters/docker-compose.app-snippet.yml)
 3. **Drop in a thin language starter**: [`starters/go/`](starters/go/README.md) · [`starters/node-ts/`](starters/node-ts/README.md) · [`starters/python/`](starters/python/README.md)
-4. **Handshake with `keel` (optional)**: wire Contracts A (`ops/keel-alert-rules.yml`), B (Grafana deploy annotations + GlitchTip releases), and C (`post-deploy-verify.yml` PromQL gate) — see [`docs/keel-integration.md`](docs/keel-integration.md).
+4. **Handshake with `keel` (optional)**: `keel.yml` is the only service config; keel generates each service's `health.yml`, keel-stack wires providers from it (`health_sources` reads many repos at once), keel registers Sentry releases (L3) and checks each deploy against the health endpoints and new Sentry errors. The PromQL contracts A / C remain as a self-hosted option. See [`docs/keel-integration.md`](docs/keel-integration.md) and [`examples/keel-e2e/`](examples/keel-e2e/README.md).
 
 ## Documentation
 - [10-Minute Startup Guide (中文)](docs/startup-quickstart.md)
@@ -151,7 +151,7 @@ SaaS Apps ──OTLP──► [Caddy TLS+Auth] ──► OTel Collector (memory_
 - [Configuration Reference (`stack.yml` & CLI)](docs/configuration.md)
 - [6 Pluggable Slots & Cloud Migration](docs/providers.md)
 - [15-Minute SaaS Onboarding](docs/saas-onboarding.md)
-- [Integrating with `keel` (Contracts A / B / C)](docs/keel-integration.md)
+- [Integrating with `keel` (keel.yml → health.yml → plan / apply / verify)](docs/keel-integration.md)
 - [Operations, Backup & Runbooks](docs/operations.md)
 - [Service Health Contract (`health.yml`)](docs/health-contract.md)
 - [Examples](examples/full-oss.stack.yml) · [Changelog](CHANGELOG.md) · [License](LICENSE)
