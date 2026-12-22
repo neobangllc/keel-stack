@@ -79,7 +79,86 @@ CONTRACT_FIELDS = (
     "heartbeats",
     "context",
     "slo",
+    "providers",
 )
+
+# Health capabilities and the providers each one supports in v1.
+CAPABILITIES: dict[str, tuple[str, ...]] = {
+    "uptime": ("betterstack", "keel-stack", "none"),
+    "notify": ("feishu", "slack", "pagerduty", "webhook", "none"),
+    "errors": ("sentry", "keel-stack", "none"),
+    "heartbeat": ("betterstack", "keel-stack", "none"),
+    "deploy_markers": ("sentry", "keel-stack", "none"),
+}
+# Onboarding levels are cumulative sets of capabilities.
+LEVEL_CAPABILITIES: dict[str, tuple[str, ...]] = {
+    "L0": ("uptime", "notify"),
+    "L1": ("errors",),
+    "L2": ("heartbeat",),
+    "L3": ("deploy_markers",),
+}
+
+
+def capabilities_for_level(level: str) -> list[str]:
+    caps: list[str] = []
+    for lv in LEVELS[: LEVELS.index(level) + 1]:
+        caps.extend(LEVEL_CAPABILITIES[lv])
+    return caps
+
+
+def _normalize_providers(raw: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for capname, val in (raw or {}).items():
+        out[capname] = {"provider": val} if isinstance(val, str) else dict(val)
+    return out
+
+
+def _infer_provider(capname: str, decl: dict[str, Any], stack_eff: dict[str, Any]) -> str | None:
+    """Best-effort provider for an undeclared capability, from the self-hosted stack config."""
+    if capname == "uptime" and decl.get("probes") and (stack_eff.get("probes") or {}).get("provider") == "blackbox":
+        return "keel-stack"
+    if capname == "errors":
+        prov = (stack_eff.get("errors") or {}).get("provider")
+        if prov == "glitchtip":
+            return "keel-stack"
+        if prov in ("sentry-saas", "sentry-external"):
+            return "sentry"
+    if capname == "notify":
+        prov = (stack_eff.get("notify") or {}).get("provider")
+        if prov in ("feishu", "slack", "pagerduty", "webhook"):
+            return str(prov)
+    if capname == "heartbeat" and decl.get("heartbeats") and (stack_eff.get("collectors") or {}).get("cron_heartbeat"):
+        return "keel-stack"
+    if capname == "deploy_markers" and (decl.get("context") or {}).get("deploy_markers"):
+        return "keel-stack"
+    return None
+
+
+def _resolve_providers(decl: dict[str, Any], stack_eff: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    declared = _normalize_providers(decl.get("providers"))
+    defaults = _normalize_providers(stack_eff.get("providers"))
+    out: dict[str, dict[str, Any]] = {}
+    for capname in CAPABILITIES:
+        if capname in declared:
+            default = defaults.get(capname, {})
+            # Options of a stack-wide default (e.g. notify.relay_url) carry over only
+            # when the service picked the same provider.
+            same = default.get("provider") == declared[capname]["provider"]
+            entry = {**default, **declared[capname]} if same else dict(declared[capname])
+            entry["source"] = "declared"
+        elif capname in defaults:
+            entry = dict(defaults[capname])
+            entry["source"] = "stack-default"
+        else:
+            inferred = _infer_provider(capname, decl, stack_eff)
+            entry = {"provider": inferred, "source": "inferred" if inferred else "undeclared"}
+        out[capname] = entry
+    if out["errors"].get("provider") == "sentry":
+        out["errors"].setdefault("project", str(decl["name"]))
+    if out["notify"].get("provider") and out["notify"]["provider"] != "none":
+        out["notify"].setdefault("route", str(decl.get("alert_route") or "p0_prod"))
+    return out
+
 
 _DURATION_RE = re.compile(r"^([0-9]+)(s|m|h|d|w)$")
 _DURATION_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
@@ -158,7 +237,7 @@ def _merge_fill(primary: dict[str, Any], fallback: dict[str, Any]) -> dict[str, 
     return out
 
 
-def _resolve(decl: dict[str, Any], source: str) -> dict[str, Any]:
+def _resolve(decl: dict[str, Any], source: str, stack_eff: dict[str, Any] | None = None) -> dict[str, Any]:
     tier = str(decl.get("tier") or DEFAULT_TIER)
     defaults = TIER_DEFAULTS[tier]
     slo = decl.get("slo") or {}
@@ -216,6 +295,7 @@ def _resolve(decl: dict[str, Any], source: str) -> dict[str, Any]:
             "logs": bool(ctx.get("logs", False)),
             "deploy_markers": bool(ctx.get("deploy_markers", False)),
         },
+        "providers": _resolve_providers(decl, stack_eff or {}),
         "source": source,
     }
 
@@ -285,7 +365,7 @@ def load_service_health(eff: dict[str, Any], base_dir: pathlib.Path) -> tuple[li
             source = f"health_file:{svc['health_file']}"
         elif not svc.get("tier"):
             continue  # unmanaged: keeps pre-contract behaviour
-        resolved = _resolve(decl, source)
+        resolved = _resolve(decl, source, eff)
         if resolved["name"] in seen:
             errors.append(f"health: duplicate service name {resolved['name']!r}")
             continue

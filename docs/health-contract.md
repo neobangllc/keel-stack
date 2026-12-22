@@ -26,6 +26,12 @@ service:
   owner: team-payments
   runbook: https://docs.example.com/runbooks/billing-api
   alert_route: p0_prod         # optional route override
+  providers:                   # which service covers each capability (section 3)
+    errors: { provider: sentry, project: billing-api }
+    uptime: betterstack
+    notify: { provider: feishu, route: p0_prod }
+    heartbeat: betterstack
+    deploy_markers: sentry
   probes:
     liveness: https://billing.example.com/healthz
     readiness: https://billing.example.com/readyz
@@ -47,6 +53,7 @@ service:
 | Field | Meaning |
 |---|---|
 | `name` | Must equal the OTel resource attribute `service.name` the service emits. It is the join key for every signal (the `service` label, keel Contract A). |
+| `providers` | Which service covers each capability (section 3). Credentials never go in this file. |
 | `tier` | How critical the service is. Drives default objectives and alert levels (§4). |
 | `level` | The onboarding level the service commits to. Signals required by that level count toward health state and conformance (§5). |
 | `probes.readiness` / `probes.liveness` | Synthetic HTTP checks. The availability SLI uses readiness, falling back to liveness. |
@@ -57,18 +64,37 @@ service:
 | `heartbeats[]` | Scheduled or background work that must keep completing within `max_age`. |
 | `context` | Diagnostic signals the service emits (L3). **Never used to compute health state.** |
 
-## 3. Emission contract (what the service must send)
+## 3. Capabilities and providers
 
-| Signal | Required at | Contract |
-|---|---|---|
-| Identity | all | OTLP resource `service.name` = declared `name` (`service.namespace` optional). The collector maps it to the `service` label. |
-| Probes | L0 | `GET` readiness/liveness URLs return 2xx when healthy. |
-| Requests | L1 | OTel HTTP server metrics: `http_server_requests_total{service, status}` and `http_server_request_duration_seconds_bucket{service, le}` (keel Contract A names). |
-| Dependencies | L2 (declared ones) | `keel_dependency_requests_total{service, dependency, outcome="success"\|"error"}` from the calling service; and/or the declared independent `probe`. |
-| Heartbeats | L2 (declared ones) | Gauge `keel_cron_last_success_timestamp_seconds{service, job_name}` set to the Unix time of the last success. |
-| Context | L3 | Traces and logs via OTLP, and deploy markers (keel Contract B). Not verified automatically in v1. |
+A service is healthy-by-construction when every capability it needs is covered by *some* service and verified end to end. keel-stack does not care which vendor that is. It only records the choice, checks it (`keel-stack doctor`), proves it works (`keel-stack verify`), and wires it where it can (`keel-stack setup`).
 
-Apps only need `OTEL_EXPORTER_OTLP_ENDPOINT` (plus `SENTRY_DSN` for error events). The starters in [`starters/`](../starters/) cover L1.
+| Capability | What it covers | Providers in v1 | Credentials (environment only) |
+|---|---|---|---|
+| `uptime` | External checks of `probes.readiness` / `probes.liveness` | `betterstack` (Better Stack Uptime), `keel-stack` (bundled Blackbox), `none` | `BETTERSTACK_API_TOKEN` |
+| `notify` | Where alerts land | `feishu` (verified end to end); `slack`, `pagerduty`, `webhook` (declaration only); `none` | Feishu bot webhook in the route variable (`ALERT_WEBHOOK_P0_PROD`, or `ALERT_WEBHOOK_URL`), plus optional `FEISHU_SIGN_SECRET` |
+| `errors` | Exceptions and error alerts | `sentry` (SaaS or self-hosted), `keel-stack` (bundled GlitchTip), `none` | `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, optional `SENTRY_URL`, `SENTRY_TEAM` |
+| `heartbeat` | Scheduled jobs in `heartbeats[]` keep completing | `betterstack` (heartbeats matched by name), `keel-stack` (heartbeat metric), `none` | `BETTERSTACK_API_TOKEN` |
+| `deploy_markers` | Releases are recorded | `sentry` (releases), `keel-stack` (Grafana annotations, keel Contract B), `none` | as for `errors` |
+
+**Resolution order** for each capability:
+1. the service's own declaration (in `health.yml` or inline);
+2. stack-wide `providers:` defaults in `stack.yml`;
+3. inference from the self-hosted stack (for example `uptime: keel-stack` when probes exist and Blackbox runs);
+4. otherwise *undeclared*, which `doctor` reports as missing.
+
+**Why Better Stack for uptime.** It is common with startups, the free plan covers 10 monitors and heartbeats, and it has a plain JSON REST API with a bearer token. That makes "is /healthz covered?" a single API call. It also covers the `heartbeat` capability with the same account.
+
+**Sentry to Feishu.** Sentry has no native Feishu integration. `keel-stack setup` configures a Sentry alert rule that sends new issues to `<relay_url>/webhook/sentry`. The keel-stack alert-relay turns them into Feishu cards using the shared notifier. The relay must therefore be reachable from the internet (`providers.notify.relay_url`).
+
+### Signals the self-hosted (free) option uses
+
+| Signal | Contract |
+|---|---|
+| Identity | OTLP resource `service.name` = declared `name` (`service.namespace` optional). The collector maps it to the `service` label. |
+| Probes | `GET` readiness/liveness URLs return 2xx when healthy. |
+| Requests | OTel HTTP server metrics `http_server_requests_total{service, status}` and `http_server_request_duration_seconds_bucket{service, le}` (keel Contract A). |
+| Dependencies | `keel_dependency_requests_total{service, dependency, outcome="success"\|"error"}` from the calling service, and/or the declared independent `probe`. |
+| Heartbeats | Gauge `keel_cron_last_success_timestamp_seconds{service, job_name}` = Unix time of the last success. |
 
 ## 4. Tier defaults
 
@@ -82,12 +108,14 @@ The default time window is 30 days, rolling. Every value can be overridden per s
 
 ## 5. Onboarding levels
 
-| Level | Service provides | Counted toward health |
+Levels are cumulative sets of capabilities. `level` is the target; `keel-stack doctor` reports the level actually reached, which is the highest level whose capabilities are all connected.
+
+| Level | Adds | Meaning |
 |---|---|---|
-| L0 | Declaration and probes | availability |
-| L1 | + request telemetry | + errors, latency |
-| L2 | + declared dependencies and heartbeats | + dependency, freshness |
-| L3 | + traces, logs, deploy markers | nothing extra (context only) |
+| L0 | `uptime` + `notify` | Someone gets told when the service is down |
+| L1 | + `errors` | Errors are captured and alerted |
+| L2 | + `heartbeat` (only when `heartbeats[]` is non-empty) | Background jobs are watched |
+| L3 | + `deploy_markers` | Changes are recorded next to errors and alerts |
 
 ## 6. Alignment with industry standards
 

@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../.keel-stack/schema.json
+# Startup setup: hosted services for every capability, keel-stack only as the
+# checklist (`keel-stack doctor`), verifier (`keel-stack verify`) and wiring
+# helper (`keel-stack setup`). The only self-hosted piece is the small
+# alert-relay that turns Sentry alerts into Feishu cards.
+version: 1
+name: startup-health
+presets:
+  - minimal
+
+# Stack-wide defaults; every service (or its health.yml) can override per capability.
+providers:
+  errors: sentry               # SENTRY_AUTH_TOKEN, SENTRY_ORG (and SENTRY_URL for self-hosted Sentry)
+  uptime: betterstack          # BETTERSTACK_API_TOKEN
+  heartbeat: betterstack
+  deploy_markers: sentry
+  notify:
+    provider: feishu           # ALERT_WEBHOOK_P0_PROD / ALERT_WEBHOOK_URL (+ FEISHU_SIGN_SECRET)
+    relay_url: https://relay.example.com
+
+services:
+  - name: billing-api
+    health_file: health/billing-api.health.yml
+
+  - name: web
+    tier: standard
+    level: L1
+    probes:
+      readiness: https://www.example.com/healthz
