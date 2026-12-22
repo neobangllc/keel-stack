@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from typing import Any
 
@@ -420,6 +421,7 @@ def test_live_notify_and_alert_relay() -> None:
     print("\n[5/7] Live HTTP mock tests for notify-test & services/alert-relay")
     received_primary: list[dict[str, Any]] = []
     received_fallback: list[dict[str, Any]] = []
+    received_pagerduty: list[dict[str, Any]] = []
     mode = {"primary": "ok", "fail_first_n": 0}
     attempts_counter = {"primary": 0}
 
@@ -444,6 +446,17 @@ def test_live_notify_and_alert_relay() -> None:
                     resp = {"code": 19021, "msg": "forced failure"}
                 raw = json.dumps(resp).encode("utf-8")
                 self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            if self.path in ("/pagerduty", "/pagerduty-reject"):
+                received_pagerduty.append(body)
+                ok_pd = self.path == "/pagerduty"
+                raw = json.dumps({"status": "success" if ok_pd else "invalid event", "dedup_key": "k"}).encode("utf-8")
+                self.send_response(202)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
@@ -643,8 +656,93 @@ def test_live_notify_and_alert_relay() -> None:
             finally:
                 relay_srv.shutdown()
                 relay_srv.server_close()
-                for k in ("ALERT_WEBHOOK_P0_PROD", "ALERT_WEBHOOK_P1_OPS", "ALERT_WEBHOOK_FALLBACK", "FEISHU_SIGN_SECRET"):
+
+            # Case E: one shared notifier + PagerDuty receipt check + optional webhook token
+            import keel_stack.notify as shared_notify
+
+            check(
+                "alert-relay delivers via the shared keel_stack.notify module (no duplicate copy)",
+                relay_app.notify is shared_notify and not hasattr(relay_app, "validate_receipt") and not hasattr(relay_app, "build_payload"),
+            )
+            pd_cfg = dict(relay_cfg, provider="pagerduty")
+            os.environ["ALERT_WEBHOOK_FALLBACK"] = ""
+            os.environ["ALERT_RELAY_WEBHOOK_TOKEN"] = "s3cret-token"
+            os.environ["PAGERDUTY_ROUTING_KEY"] = "rk-123"
+            pd_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), relay_app.make_handler(pd_cfg))
+            os.environ.pop("ALERT_RELAY_WEBHOOK_TOKEN", None)
+            pd_port = pd_srv.server_address[1]
+            threading.Thread(target=pd_srv.serve_forever, daemon=True).start()
+
+            def relay_post(payload: dict[str, Any], auth: str | None) -> tuple[int, dict[str, Any]]:
+                headers = {"Content-Type": "application/json"}
+                if auth is not None:
+                    headers["Authorization"] = auth
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{pd_port}/webhook/alertmanager",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=10) as r:
+                        return r.status, json.loads(r.read().decode("utf-8"))
+                except urllib.error.HTTPError as exc:
+                    return exc.code, json.loads(exc.read().decode("utf-8") or "{}")
+
+            pd_alert = {
+                "status": "firing",
+                "alerts": [{"status": "firing", "labels": {"alertname": "HighErrorRate", "severity": "P0", "service": "billing-api"}, "annotations": {"summary": "5xx"}}],
+            }
+            try:
+                os.environ["ALERT_WEBHOOK_P0_PROD"] = f"http://127.0.0.1:{mock_port}/pagerduty"
+                received_pagerduty.clear()
+                st_none, _ = relay_post(pd_alert, None)
+                st_bad, _ = relay_post(pd_alert, "Bearer wrong")
+                check("webhook token: missing/wrong Authorization rejected with 401", st_none == 401 and st_bad == 401 and not received_pagerduty)
+
+                st_ok, res_ok = relay_post(pd_alert, "Bearer s3cret-token")
+                pd_body = received_pagerduty[-1] if received_pagerduty else {}
+                check(
+                    "alert-relay PagerDuty: accepted receipt -> delivered, trigger event with routing key",
+                    st_ok == 200 and res_ok["results"][0]["delivered"] is True
+                    and pd_body.get("event_action") == "trigger" and pd_body.get("routing_key") == "rk-123"
+                    and pd_body["payload"]["severity"] == "critical",
+                    json.dumps(res_ok),
+                )
+                resolved = {"status": "resolved", "alerts": [dict(pd_alert["alerts"][0], status="resolved")]}
+                relay_post(resolved, "Bearer s3cret-token")
+                check(
+                    "alert-relay PagerDuty: resolved alert sends resolve with same dedup_key",
+                    received_pagerduty[-1].get("event_action") == "resolve" and received_pagerduty[-1].get("dedup_key") == pd_body.get("dedup_key"),
+                )
+
+                os.environ["ALERT_WEBHOOK_P0_PROD"] = f"http://127.0.0.1:{mock_port}/pagerduty-reject"
+                st_rej, res_rej = relay_post(pd_alert, "Bearer s3cret-token")
+                check(
+                    "alert-relay PagerDuty: non-success receipt status is a failed delivery (502)",
+                    st_rej == 502 and res_rej["results"][0]["delivered"] is False and "PagerDuty status=invalid event" in res_rej["results"][0]["detail"],
+                    json.dumps(res_rej),
+                )
+            finally:
+                pd_srv.shutdown()
+                pd_srv.server_close()
+                for k in ("ALERT_WEBHOOK_P0_PROD", "ALERT_WEBHOOK_P1_OPS", "ALERT_WEBHOOK_FALLBACK", "FEISHU_SIGN_SECRET", "PAGERDUTY_ROUTING_KEY"):
                     os.environ.pop(k, None)
+
+            # Rendered build context is self-contained: app.py imports keel_notify.py beside it
+            gen_src = tdir / "generated" / "alert-relay-src"
+            notify_copy = gen_src / "keel_notify.py"
+            check(
+                "rendered alert-relay-src ships keel_notify.py identical to keel_stack/notify.py",
+                notify_copy.is_file() and notify_copy.read_text(encoding="utf-8") == (REPO_ROOT / "keel_stack" / "notify.py").read_text(encoding="utf-8"),
+            )
+            probe = subprocess.run(
+                [sys.executable, "-c", "import sys; sys.path.insert(0, '.'); import app; print(app.notify.__name__)"],
+                cwd=str(gen_src),
+                capture_output=True,
+                text=True,
+            )
+            check("rendered alert-relay app imports bundled keel_notify (container layout)", probe.stdout.strip() == "keel_notify", probe.stderr)
     finally:
         mock_srv.shutdown()
         mock_srv.server_close()

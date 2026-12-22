@@ -63,17 +63,17 @@ def render_all(eff: dict[str, Any], base_dir: pathlib.Path) -> tuple[dict[str, s
         files["tempo/tempo.yaml"] = render_tempo_yaml(eff)
 
     # 5. Alert Relay config & build context
-    alert_relay_context = "../services/alert-relay"
+    # Always render a self-contained build context: app.py + Dockerfile plus the
+    # shared notifier (keel_stack/notify.py -> keel_notify.py), so the image and
+    # `keel-stack notify-test` run the exact same delivery code.
+    alert_relay_context = "./alert-relay-src"
     if eff["notify"]["provider"] != "alertmanager":
         files["alert-relay/config.json"] = render_alert_relay_config_json(eff)
-        local_relay = base_dir / "services" / "alert-relay" / "Dockerfile"
-        if not local_relay.is_file():
-            # Self-contained copy so `keel-stack init` works in any external project directory
-            alert_relay_context = "./alert-relay-src"
-            for fname in ("Dockerfile", "app.py"):
-                src = ALERT_RELAY_SRC_DIR / fname
-                if src.is_file():
-                    files[f"alert-relay-src/{fname}"] = src.read_text(encoding="utf-8")
+        for fname in ("Dockerfile", "app.py"):
+            src = ALERT_RELAY_SRC_DIR / fname
+            if src.is_file():
+                files[f"alert-relay-src/{fname}"] = src.read_text(encoding="utf-8")
+        files["alert-relay-src/keel_notify.py"] = (pathlib.Path(__file__).resolve().parent.parent / "notify.py").read_text(encoding="utf-8")
 
     # 6. Grafana GitOps provisioning
     if eff["grafana"].get("enabled", True):
