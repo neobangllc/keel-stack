@@ -6,10 +6,10 @@
 
 初创团队一般不自建监控：错误用 Sentry，拨测用托管服务，告警进飞书群。真正容易出问题的是"接线"：新服务没人加拨测，Sentry 项目没配告警规则，告警渠道从来没测过。keel-stack 专门补这一块：
 
-1. **声明**：每个服务的每项健康能力用哪家（`health.yml`，以后由 [`keel`](https://github.com/brizenchi/keel) 生成）；
-2. **体检**：哪些接好了、哪些没接（`keel-stack doctor`）。能调服务商 API 核实的就核实，并给出具体下一步和接入等级 L0–L3；
-3. **自动接入**：能自动接的帮你接（`keel-stack setup sentry-feishu`，默认 dry-run）；
-4. **端到端验证**：证明告警真的能到（`keel-stack verify`）。
+1. **声明**：在 YAML 里写清楚。`stack.yml` 写每项能力用哪家服务、告警发到哪里；每个服务的 `health.yml` 写这个服务该有什么（以后由 [`keel`](https://github.com/brizenchi/keel) 生成）。凭据只写成 `${VAR}` 引用，真实值来自环境变量或 `.env`；
+2. **计划**：用法类似 Terraform，但不需要状态文件（`keel-stack plan`）。它直接读各服务商的实际状态，列出缺什么、会新建什么、会改什么。`--fail-on drift` 可以作为 CI 门槛；
+3. **执行**：照计划执行（`keel-stack apply`）。执行前要求确认，CI 里用 `--yes`；重复执行不会重复创建。只改自己建的资源（名字以 `keel-stack: ` 开头），删除要显式加 `--prune`；
+4. **体检和验证**：看每个服务实际达到 L0–L3 哪一级（`keel-stack doctor`），并端到端证明告警真的能到（`keel-stack verify`）。
 
 自建的 OpenTelemetry + VictoriaMetrics + Grafana 那套仍然保留，作为**可选的免费方案**，不再是核心。
 
@@ -18,35 +18,49 @@
 ## 怎么用
 
 ```yaml
+# stack.yml：用哪家服务、告警发到哪里（不写 presets = 只用托管服务，sync 只生成 alert-relay）
+version: 1
+providers:
+  errors: { provider: sentry, project: billing, tag_key: server_name }
+  uptime: betterstack
+  heartbeat: betterstack
+  deploy_markers: sentry
+  notify: { provider: feishu, relay_url: https://relay.example.com }   # critical 走 p0_prod，其余走 p1_ops
+services:
+  - { name: billing-api, health_file: ../billing-api/health.yml }
+  - { name: billing-worker, health_file: ../billing-api/worker.health.yml }
+```
+
+```yaml
 # 服务仓库里的 health.yml
 version: 1
 service:
   name: billing-api                # 即 OpenTelemetry 的 service.name
+  kind: api                        # api 靠拨测判断存活 · worker / cron 靠心跳
   tier: critical
-  level: L1                        # L0 拨测+通知 · L1 +错误上报 · L2 +心跳 · L3 +部署标记
+  level: L1                        # L0 存活+通知 · L1 +错误上报 · L2 +心跳 · L3 +部署标记
   probes:
     readiness: https://billing.example.com/readyz
-  providers:
-    errors: sentry
-    uptime: betterstack
-    notify: { provider: feishu, relay_url: https://relay.example.com }
 ```
 
 ```bash
-keel-stack doctor                          # 体检：已接好 / 部分接好 / 没接 / 未核实，附下一步（--json 可接 CI）
-keel-stack setup sentry-feishu --apply     # 自动建 Sentry 项目 + 新 issue 告警规则 → alert-relay → 飞书
-keel-stack verify --yes                    # 发测试错误 / 测试卡片 / 测试事件，确认真的能收到
+keel-stack plan                  # 列出缺什么、会新建什么、会改什么（只读）
+keel-stack apply                 # 执行：Sentry 项目 + webhook + 告警规则，Better Stack 监控 + 心跳
+keel-stack doctor                # 体检：每个服务达到哪一级，附下一步
+keel-stack verify --yes          # 发测试错误 / 测试卡片 / 测试事件，确认真的能收到
 ```
 
-| 能力 | 第一版支持 |
-|---|---|
-| 拨测 | Better Stack · 自建 Blackbox |
-| 告警通知 | 飞书（端到端验证）· Slack / PagerDuty / Webhook（只看声明） |
-| 错误上报 | Sentry（SaaS 或自建）· 自建 GlitchTip |
-| 心跳 | Better Stack · 自建心跳指标 |
-| 部署标记 | Sentry releases · Grafana 注解 |
+| 能力 | 插件（plan / apply） | 另外支持 |
+|---|---|---|
+| 拨测 | Better Stack：自动建监控 | 自建 Blackbox |
+| 心跳 | Better Stack：自动建心跳 | 自建心跳指标 |
+| 错误上报 | Sentry：项目、指向 alert-relay 的 webhook、新 issue 告警规则（有 `tag_key` 时每个服务一条） | 自建 GlitchTip |
+| 告警通知 | 飞书：检查每条路由的 webhook；真实送达由 `verify` 证明 | Slack / PagerDuty / Webhook（只看声明） |
+| 部署标记 | Sentry releases（只检查） | Grafana 注解 |
 
-从这里开始：**[初创团队 10 分钟接入指南](docs/startup-quickstart.md)** · [服务健康契约（`health.yml`）](docs/health-contract.md)
+还不能做的：扫描仓库自动生成 YAML（`init`），以及自动部署 alert-relay。见[后续计划](docs/health-contract.md#11-not-yet--roadmap)。
+
+从这里开始：**[初创团队 10 分钟接入指南](docs/startup-quickstart.md)** · [服务健康契约、plan / apply（`health.yml`）](docs/health-contract.md)
 
 ---
 

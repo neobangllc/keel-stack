@@ -1,127 +1,186 @@
 # 初创团队 10 分钟接入指南
 
-目标：让一个服务达到 **L1**：有拨测、告警能进飞书群、错误能被 Sentry 捕获并告警到飞书，然后用一条命令证明整条链路真的通。
+目标：让服务达到 **L1**，然后用一条命令证明整条链路真的通。L1 包括：
+- 能知道服务挂了：API 有拨测，后台程序有心跳；
+- 告警能进飞书群；
+- 错误能被 Sentry 捕获，并告警到飞书。
 
-托管服务用的是：**Sentry**（错误）、**Better Stack**（拨测和心跳）、**飞书群机器人**（收告警）。keel-stack 只负责声明、体检、自动接入和验证；唯一需要自己跑的是一个很小的 `alert-relay`，它把 Sentry 告警转成飞书卡片。
+托管服务用的是：
+- **Sentry**：错误上报；
+- **Better Stack**：拨测和心跳；
+- **飞书群机器人**：收告警。
 
-> 字段的完整说明见 [服务健康契约（health.yml）](health-contract.md)。
+整个过程只用命令行和 YAML，用法类似 Terraform，但不需要状态文件：
+- 写好 YAML；
+- `keel-stack plan` 列出缺什么、会新建什么、会改什么；
+- `keel-stack apply` 照着执行。
+
+唯一需要自己跑的是一个很小的 `alert-relay`，它把 Sentry 告警转成飞书卡片。
+
+> 字段的完整说明见 [服务健康契约（health.yml）与 plan / apply](health-contract.md)。
 
 ## 0. 准备账号（一次性，约 3 分钟）
 
 | 要准备的 | 在哪里拿 | 放到哪个环境变量 |
 |---|---|---|
-| Sentry 组织 slug | Sentry → Settings → Organization | `SENTRY_ORG` |
-| Sentry Auth Token（权限 `project:read`、`project:write`、`org:read`、`team:read`） | Sentry → Settings → Auth Tokens | `SENTRY_AUTH_TOKEN` |
-| Sentry 团队 slug（用来自动建项目） | Sentry → Settings → Teams | `SENTRY_TEAM` |
+| Sentry 组织 slug | Sentry → Settings → Organization | `SENTRY_ORG`（也可以写在 stack.yml 的 `providers.errors.organization`） |
+| Sentry Auth Token（权限 `project:read`、`project:write`、`org:read`，要自动建项目再加 `team:read`） | Sentry → Settings → Auth Tokens | `SENTRY_AUTH_TOKEN` |
+| Sentry 团队 slug（用来自动建项目） | Sentry → Settings → Teams | `SENTRY_TEAM`（或 `providers.errors.team`） |
 | 自建 Sentry 的地址（用 SaaS 就不用填） | | `SENTRY_URL` |
 | Better Stack API Token | Better Stack → Settings → API tokens | `BETTERSTACK_API_TOKEN` |
-| 飞书群机器人 webhook（建议开启签名校验） | 飞书群 → 设置 → 群机器人 → 自定义机器人 | `ALERT_WEBHOOK_P0_PROD`（签名密钥放 `FEISHU_SIGN_SECRET`） |
-| （可选）一个随机字符串，保护对公网开放的 alert-relay | `openssl rand -hex 16` | `ALERT_RELAY_WEBHOOK_TOKEN` |
+| 飞书群机器人 webhook（建议开启签名校验）。critical 服务的告警走 `p0_prod`，其余走 `p1_ops`；只建一个群时填 `ALERT_WEBHOOK_URL` 即可 | 飞书群 → 设置 → 群机器人 → 自定义机器人 | `ALERT_WEBHOOK_P0_PROD`、`ALERT_WEBHOOK_P1_OPS`（或 `ALERT_WEBHOOK_URL`）；签名密钥放 `FEISHU_SIGN_SECRET` |
+| 一个随机字符串，保护对公网开放的 alert-relay | `openssl rand -hex 16` | `ALERT_RELAY_WEBHOOK_TOKEN` |
 
-**凭据只放在环境变量或 CI 的 secrets 里**，不要写进 `health.yml` 或 `stack.yml`。keel-stack 不会把它们写进文件，也不会打印出来。
+**凭据只放在环境变量、`stack.yml` 旁边的 `.env`，或 CI 的 secrets 里**，不要写进 `health.yml` 或 `stack.yml`。
 
-## 1. 跑起 alert-relay（约 2 分钟）
-
-Sentry 没有飞书集成，需要 alert-relay 做转换。它必须能被 Sentry 从公网访问到（例如挂在已有的反向代理后面，`https://relay.example.com`）。
-
-`stack.yml` 只写 `providers:`、不写 `presets:` 时就是“只用托管服务”模式：`keel-stack sync` 只生成 alert-relay 需要的文件（第 2 步的 `stack.yml` 就是这样）。
-
-```bash
-./install.sh
-# 先按第 2 步写好 stack.yml
-keel-stack sync                         # 只生成 alert-relay：generated/docker-compose.yml 里只有它
-cp .env.example .env                    # 填好第 0 步的飞书 webhook 和 ALERT_RELAY_WEBHOOK_TOKEN
-keel-stack up                           # 启动 alert-relay
-```
-
-> **`ALERT_RELAY_WEBHOOK_TOKEN`（建议设置）**：设置后，`/webhook/*` 都必须带上这个 token。生成的 Compose 会把它传给 alert-relay；Sentry 的 webhook 地址会自动带上它；自建方案里的 Alertmanager 和 Grafana 也会带上它。
-
-## 2. 写声明（约 2 分钟）
-
-`stack.yml` 里写全局默认（所有服务共用）：
+如果变量名和上表不同，在 `stack.yml` 里用 `${VAR}` 引用即可。`stack.yml` 只接受 `${VAR}` 这种引用，直接写真实值会报错：
 
 ```yaml
+credentials:
+  sentry: { token: "${SENTRY_TOKEN_PROD}" }
+```
+
+keel-stack 不会把凭据写进文件，也不会打印出来。
+
+## 1. 写声明（约 3 分钟）
+
+`stack.yml` 写用哪家服务、告警发到哪里。不写 `presets` 就是“只用托管服务”模式：`keel-stack sync` 只生成 alert-relay。
+
+```yaml
+version: 1
+name: acme
 providers:
-  errors: sentry
+  errors:
+    provider: sentry
+    project: acme-backend      # 几个服务共用一个项目时写上
+    tag_key: server_name       # 共用项目时，用哪个 tag 区分服务（值默认是服务名）
   uptime: betterstack
   heartbeat: betterstack
+  deploy_markers: sentry
   notify:
     provider: feishu
-    relay_url: https://relay.example.com
+    relay_url: https://relay.example.com   # alert-relay 的公网地址，Sentry 要能访问到
+    # tier_routes: { standard: p0_prod }   # 可选：改某个 tier 的默认路由
 services:
   - name: billing-api
     health_file: ../billing-api/health.yml
+  - name: billing-worker
+    health_file: ../billing-api/worker.health.yml
 ```
 
-服务仓库里的 `health.yml`（以后由 keel 生成）：
+每个服务一个 `health.yml`（放在服务仓库里，以后由 keel 生成）：
 
 ```yaml
 version: 1
 service:
   name: billing-api            # 必须和应用里 OpenTelemetry / Sentry 用的服务名一致
-  tier: critical
+  kind: api                    # 对外提供 HTTP：靠拨测判断是否活着
+  tier: critical               # 告警走 p0_prod
   level: L1
   probes:
-    readiness: https://billing.example.com/healthz
+    readiness: https://billing.example.com/readyz
 ```
 
-## 3. 体检（1 分钟）
+```yaml
+version: 1
+service:
+  name: billing-worker
+  kind: worker                 # 没有 HTTP 端口：靠心跳判断是否活着（至少声明一个）
+  tier: standard               # 告警走 p1_ops
+  level: L1
+  heartbeats:
+    - { name: billing-worker-loop, max_age: 15m }
+```
+
+## 2. 看计划（1 分钟）
 
 ```bash
-keel-stack doctor
+keel-stack plan
 ```
 
-每个服务、每项能力会给出一个状态：✅ 已接好 / 🟡 部分接好 / ❌ 没接 / ⚪ 未核实（缺凭据，只看了声明），并附具体下一步，例如：
+它直接读 Sentry、Better Stack 的实际状态，和 YAML 对比，只读、不改任何东西：
 
 ```
-━━ billing-api  [critical]  目标 L1 · 当前 未达到 L0
-  ❌ 没接     拨测 uptime     betterstack  0/1 个探针已被 Better Stack 监控覆盖
-       → 在 Better Stack 新建 HTTP 监控：https://billing.example.com/healthz
-  ✅ 已接好    告警通知 notify   feishu       路由 p0_prod 已配置飞书 webhook（ALERT_WEBHOOK_P0_PROD）
-  ❌ 没接     错误上报 errors   sentry       Sentry 项目 acme/billing-api 不存在
-       → keel-stack setup sentry-feishu --service billing-api（先 dry-run 看计划，再加 --apply）
+━━ sentry · Sentry（错误上报、发版标记）
+  + 新建      Sentry 项目 acme/acme-backend：在 team backend 里新建  [billing-api, billing-worker]
+  ~ 修改      WebHooks 插件 → alert-relay：启用并指向 https://relay.example.com/webhook/sentry?…
+  + 新建      告警规则「keel-stack: new issue -> notify [server_name=billing-api]」：出现带 server_name=billing-api 的新 issue 时调用 webhook
+  + 新建      告警规则「keel-stack: new issue -> notify [server_name=billing-worker]」：…
+  👀 需人工   应用接入 Sentry SDK：项目建好后，在应用里设置 SENTRY_DSN
+━━ betterstack · Better Stack（拨测、心跳）
+  + 新建      拨测 https://billing.example.com/readyz：新建监控「keel-stack: billing-api readiness」，每 180 秒检查一次
+  + 新建      心跳 billing-worker-loop：新建心跳「keel-stack: billing-worker-loop」（超过 15m 没收到就告警）
+  👀 需人工   心跳 billing-worker-loop 的上报：建好后在 Better Stack → Heartbeats 复制 URL，放进应用的环境变量
+  👀 需人工   Better Stack 告警发到飞书：在 Better Stack 的 escalation policy 里接上飞书
+━━ feishu · 飞书（告警通知）
+  ✓ 已就绪    路由 p0_prod 的飞书机器人：ALERT_WEBHOOK_URL 已设置
 ```
 
-## 4. 自动接入 Sentry → 飞书（1 分钟）
+- `+ 新建` / `~ 修改` / `- 删除`：`apply` 会做的事。
+- `👀 需人工`：keel-stack 做不了的事，例如在应用里设置 `SENTRY_DSN`、建飞书机器人。这些不算漂移。
+- `⛔ 无法确认` / `❔ 待核实`：缺凭据，只能列出要核实的项；变量名会写在里面。
+- `🗑 不再声明`：keel-stack 以前建的资源，现在 YAML 里已经没有了。只有加 `--prune` 才会删除。
+
+## 3. 执行（1 分钟）
 
 ```bash
-keel-stack setup sentry-feishu --service billing-api           # 先看计划，不会改动任何东西
-keel-stack setup sentry-feishu --service billing-api --apply   # 真正执行
+keel-stack apply          # 先显示计划，输入 yes 才执行
+keel-stack apply --yes    # CI / 脚本里用
 ```
 
-它会：找到或创建 Sentry 项目 → 启用 WebHooks 并指向 alert-relay → 创建"出现新 issue 就告警"的规则。重复执行不会重复创建。
+重复执行不会重复创建。keel-stack 只改自己建的资源，这些资源的名字以 `keel-stack: ` 开头；手动建的规则、监控和心跳只会被读取和计数，不会被改动。删除默认不做，需要显式加 `--prune`。
 
-然后在应用里设置 `SENTRY_DSN`（Sentry 项目 → Settings → Client Keys；`starters/` 里的模板已内置 Sentry SDK）。
+然后在应用里完成计划里标 👀 的几项：
+- 设置 `SENTRY_DSN`，让事件带上 `server_name`；
+- 在任务每次成功后请求心跳 URL；
+- 在 Better Stack 的 escalation policy 里接上飞书。
 
-拨测这一项第一版还不能自动创建：按 doctor 的提示，在 Better Stack 里给 `/healthz` 加一个 HTTP 监控，并在 Better Stack 的 escalation policy 里接上飞书。
+## 4. 跑起 alert-relay（约 2 分钟）
 
-## 5. 端到端验证（1 分钟）
+Sentry 没有飞书集成，需要 alert-relay 做转换。它必须能被 Sentry 从公网访问到，例如挂在已有的反向代理后面（`https://relay.example.com`）。
 
 ```bash
-keel-stack verify --service billing-api          # 先看会发什么
-keel-stack verify --service billing-api --yes    # 真的发
+./install.sh
+keel-stack sync                         # 只用托管服务时，generated/ 里只有 alert-relay
+cp .env.example .env                    # 填好第 0 步的飞书 webhook 和 ALERT_RELAY_WEBHOOK_TOKEN
+keel-stack up                           # 启动 alert-relay
 ```
 
+生成的 Compose 会把 `ALERT_RELAY_WEBHOOK_TOKEN` 传给 alert-relay；Sentry 的 webhook 地址会由 `apply` 自动带上它。alert-relay 会根据 tag 认出是哪个服务的告警，再按这个服务的 tier 发到对应的飞书群。
+
+## 5. 体检和端到端验证（1 分钟）
+
+```bash
+keel-stack doctor                 # 每个服务达到哪一级（L0–L3），附下一步
+keel-stack verify                 # 先看会发什么
+keel-stack verify --yes           # 真的发
+```
+
+`verify --yes` 会验证三条链路：
 - **通知**：发一张测试卡片，飞书接口确认收到。
-- **错误**：发一条测试错误到 Sentry，自动确认 Sentry 收到了，再确认 alert-relay 收到告警并成功投递到飞书。
-- **拨测**：确认监控是 up 状态，开一个测试事件并在 60 秒后自动解决。
+- **错误**：发一条测试错误到 Sentry，带上服务的 tag。然后自动确认 Sentry 收到了，再确认 alert-relay 收到告警并成功投递到飞书。
+- **拨测**：确认监控是 up 状态，开一个测试事件，60 秒后自动解决。
 
 标为 👀 的步骤需要人工确认：去飞书群看一眼卡片到了没有，并在 Sentry 里把测试 issue 标记为已解决。
 
 ## 6. 放进 CI（可选）
 
 ```yaml
-- run: keel-stack doctor --fail-on missing --json > doctor.json
+- run: keel-stack plan --fail-on drift
   env:
     SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
     SENTRY_ORG: acme
     BETTERSTACK_API_TOKEN: ${{ secrets.BETTERSTACK_API_TOKEN }}
-    ALERT_WEBHOOK_P0_PROD: ${{ secrets.FEISHU_WEBHOOK }}
+    ALERT_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK }}
 ```
 
-只要有服务在目标等级要求的能力上"没接"，CI 就会失败。
+遇到下面两种情况，CI 会失败：
+- 有服务商的实际状态和 YAML 不一致；
+- 缺凭据，没法确认。
+
+想按等级卡，就用 `keel-stack doctor --fail-on missing`。
 
 ## 下一步
 
-- 要达到 **L2**：在 `health.yml` 里声明 `heartbeats`，并在 Better Stack 建同名心跳。
-- 要达到 **L3**：发布时创建 Sentry release（`sentry-cli releases new/finalize`）。
+- 要达到 **L3**：在发布流程里创建 Sentry release，例如用 `sentry-cli releases new/finalize` 或 `getsentry/action-release`。
+- 还不能做的：扫描仓库自动生成 YAML（`init`），以及自动部署 alert-relay。见 [后续计划](health-contract.md#11-not-yet--roadmap)。

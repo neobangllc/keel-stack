@@ -1,12 +1,11 @@
 # yaml-language-server: $schema=../.keel-stack/schema.json
-# Startup setup: hosted services for every capability, keel-stack only as the
-# checklist (`keel-stack doctor`), verifier (`keel-stack verify`) and wiring
-# helper (`keel-stack setup`). The only self-hosted piece is the small
-# alert-relay that turns Sentry alerts into Feishu cards.
+# Startup setup: hosted services for every capability. No presets = hosted-only
+# mode: `keel-stack sync` renders only alert-relay (it turns Sentry alerts into
+# Feishu cards). `keel-stack plan` / `apply` wire Sentry and Better Stack,
+# `keel-stack doctor` shows the level each service reaches, and
+# `keel-stack verify` proves alerts arrive.
 version: 1
 name: startup-health
-presets:
-  - minimal
 
 # Stack-wide defaults; every service (or its health.yml) can override per capability.
 providers:
@@ -15,8 +14,12 @@ providers:
   heartbeat: betterstack
   deploy_markers: sentry
   notify:
-    provider: feishu           # ALERT_WEBHOOK_P0_PROD / ALERT_WEBHOOK_URL (+ FEISHU_SIGN_SECRET)
+    provider: feishu           # critical -> p0_prod (ALERT_WEBHOOK_P0_PROD), others -> p1_ops; ALERT_WEBHOOK_URL as fallback
     relay_url: https://relay.example.com
+
+# Optional: other variable names for credentials (only ${VAR} references allowed here).
+# credentials:
+#   sentry: { token: "${SENTRY_AUTH_TOKEN}" }
 
 services:
   - name: billing-api
@@ -27,3 +30,11 @@ services:
     level: L1
     probes:
       readiness: https://www.example.com/healthz
+
+  - name: billing-worker
+    kind: worker               # no HTTP port: its heartbeats prove it is alive
+    tier: standard
+    level: L1
+    heartbeats:
+      - name: billing-worker-loop
+        max_age: 15m
