@@ -602,6 +602,26 @@ def _docker_running_status(eff: dict[str, Any], base_dir: pathlib.Path, out_dir:
     return out
 
 
+def cmd_doctor(args: argparse.Namespace) -> int:
+    from .doctor import diagnose, exit_code, render_text, to_json
+
+    cfg_path = pathlib.Path(args.config).resolve()
+    if not cfg_path.is_file():
+        print(f"error: {cfg_path} not found", file=sys.stderr)
+        return 2
+    eff, errs, _ = _load_validated(cfg_path)
+    if errs:
+        for e in errs:
+            print(f"error: {e}", file=sys.stderr)
+        return 2
+    report = diagnose(eff, cfg_path.parent, only=args.service, offline=bool(args.offline))
+    if args.service and not report["services"]:
+        print(f"error: no managed service named {args.service!r}", file=sys.stderr)
+        return 2
+    print(to_json(report) if args.json else render_text(report))
+    return exit_code(report, args.fail_on)
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     cfg_path, base_dir, out_dir = _config_and_dirs(args.config)
     try:
@@ -754,6 +774,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_nt.add_argument("--dry-run", action="store_true", help="Preview notification config and links without sending")
     p_nt.add_argument("--retry-delay", type=float, default=None, help="Override retry delay in seconds (useful in tests)")
     p_nt.set_defaults(func=cmd_notify_test)
+
+    # doctor
+    p_dr = sub.add_parser(
+        "doctor",
+        help="Service health checkup: per service and capability, is it connected? (reads provider APIs, never changes them)",
+    )
+    p_dr.add_argument("--config", default="stack.yml", help="Path to stack.yml")
+    p_dr.add_argument("--service", help="Only check this service")
+    p_dr.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+    p_dr.add_argument("--offline", action="store_true", help="Do not call provider APIs; report declarations only")
+    p_dr.add_argument(
+        "--fail-on",
+        choices=["missing", "partial", "unverified"],
+        help="Exit 1 if a capability required by the target level is at or below this status (for CI)",
+    )
+    p_dr.set_defaults(func=cmd_doctor)
 
     # status
     p_st = sub.add_parser("status", help="Show active presets, providers, retention, endpoints, and Docker status")

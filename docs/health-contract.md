@@ -134,3 +134,34 @@ Levels are cumulative sets of capabilities. `level` is the target; `keel-stack d
 - Take `service.name` from the same source that configures the OTel SDK `service.name`.
 - Leave `slo` out to accept tier defaults. Only write overrides the team asked for.
 - The resolved view of every managed service (defaults applied) is rendered to `generated/health/catalog.json` by `keel-stack sync`.
+
+## 8. Checkup: `keel-stack doctor`
+
+`keel-stack doctor` reads the declarations and, for every managed service and capability, reports whether it is actually connected. It only **reads** provider APIs; nothing is created or changed.
+
+| Status | Meaning |
+|---|---|
+| ✅ `ok` | Connected. Verified via the provider API, or via config for the self-hosted option |
+| 🟡 `partial` | Some of it is connected; the next steps say exactly what is missing |
+| ❌ `missing` | Not connected or not declared |
+| ⚪ `unverified` | Declared, but no credentials to check it (declaration only); the missing environment variables are listed |
+| ➖ `n/a` | Not applicable (for example `heartbeat` with no `heartbeats[]`) |
+
+What gets verified in v1:
+- **`uptime: betterstack`:** every probe URL is covered by an unpaused monitor.
+- **`heartbeat: betterstack`:** every declared heartbeat exists and is not paused.
+- **`errors: sentry`:**
+  - the project exists and has an active DSN;
+  - the app has sent at least one event;
+  - the webhooks plugin points at `<relay_url>/webhook/sentry`;
+  - a new-issue alert rule sends to that webhook.
+- **`deploy_markers: sentry`:** the project has at least one release.
+- **`notify: feishu`:** the route's webhook variable is set and is a Feishu bot URL. Actual delivery is checked with `keel-stack verify`.
+- **Not verified automatically:** whether Better Stack's own alerts reach Feishu (reported as a manual check).
+
+```bash
+keel-stack doctor                       # human-readable (Chinese)
+keel-stack doctor --json                # machine-readable
+keel-stack doctor --offline             # declarations only, never call provider APIs
+keel-stack doctor --fail-on missing     # CI gate: exit 1 if a capability required by the target level is missing
+```

@@ -21,6 +21,10 @@ All notable changes to `keel-stack` are documented in this file.
 
   Providers can be set per service (in `health.yml` or inline) or as stack-wide defaults in `stack.yml`. Older declarations stay valid: providers are inferred from the self-hosted stack where possible. Onboarding levels are now capability based (L0 uptime + notify, L1 + errors, L2 + heartbeat, L3 + deploy markers). Credentials only come from environment variables.
 
+- **`keel-stack doctor` (experimental): the health checkup.** For each managed service and capability it reports one status: connected / partial / missing / unverified (no credentials, declaration only) / n/a. It also reports the onboarding level reached against the target, and concrete next steps.
+  - Where credentials are present, it verifies through provider APIs: Better Stack monitor and heartbeat coverage; the Sentry project, DSN, first event, webhook → alert-relay, new-issue alert rule and releases; and the Feishu webhook config.
+  - Output is human-readable Chinese text or `--json`. `--fail-on` makes it usable as a CI gate. It is read-only and never prints credentials.
+
 ### Deprecated
 - `collectors.node_exporter` is ignored now and **will be removed in the next release**. Delete it from `stack.yml`, or the schema will reject it after that release.
 
