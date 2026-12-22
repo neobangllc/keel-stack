@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import http.client
 import http.server
 import json
 import os
@@ -621,6 +622,24 @@ def test_live_notify_and_alert_relay() -> None:
                 with urllib.request.urlopen(f"http://127.0.0.1:{relay_port}/metrics", timeout=5) as r:
                     m_txt = r.read().decode("utf-8")
                 check("alert-relay GET /metrics exposes keel_alert_relay_deliveries_total", "keel_alert_relay_up 1" in m_txt and "keel_alert_relay_deliveries_total" in m_txt)
+
+                # 5. Malformed / oversized request bodies get a clean 4xx (no dropped connection)
+                def raw_post(content_length: str, body: bytes = b"") -> int:
+                    conn = http.client.HTTPConnection("127.0.0.1", relay_port, timeout=5)
+                    try:
+                        conn.putrequest("POST", "/webhook/alertmanager")
+                        conn.putheader("Content-Type", "application/json")
+                        conn.putheader("Content-Length", content_length)
+                        conn.endheaders(body)
+                        return conn.getresponse().status
+                    finally:
+                        conn.close()
+
+                check("alert-relay rejects non-numeric Content-Length with 400", raw_post("abc") == 400)
+                check("alert-relay rejects negative Content-Length with 400", raw_post("-1") == 400)
+                check("alert-relay rejects oversized body with 413", raw_post(str(relay_app.MAX_BODY_BYTES + 1)) == 413)
+                check("alert-relay rejects non-UTF-8 body with 400", raw_post("2", b"\xff\xfe") == 400)
+                check("alert-relay rejects invalid JSON with 400", raw_post("5", b"{oops") == 400)
             finally:
                 relay_srv.shutdown()
                 relay_srv.server_close()
