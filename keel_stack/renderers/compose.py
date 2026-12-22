@@ -434,7 +434,7 @@ def render_compose_yaml(eff: dict[str, Any], base_dir: pathlib.Path, alert_relay
         )
 
     # ------------------------------------------------------------------
-    # 9. Collectors: cAdvisor, node_exporter, postgres_exporter, redis_exporter
+    # 9. Collectors: cAdvisor (service containers), postgres_exporter, redis_exporter
     # ------------------------------------------------------------------
     if col_cfg.get("cadvisor"):
         services["cadvisor"] = _base_service(
@@ -454,21 +454,6 @@ def render_compose_yaml(eff: dict[str, Any], base_dir: pathlib.Path, alert_relay
                     "/sys:/sys:ro",
                     "/var/lib/docker/:/var/lib/docker:ro",
                 ],
-            },
-        )
-
-    if col_cfg.get("node_exporter"):
-        services["node-exporter"] = _base_service(
-            mem_limit="128m",
-            network=net_name,
-            healthcheck=_hc(["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9100/metrics"]),
-            extra={
-                "image": "prom/node-exporter:v1.8.2",
-                "command": [
-                    "--path.rootfs=/host",
-                    "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)",
-                ],
-                "volumes": ["/:/host:ro,rslave"],
             },
         )
 

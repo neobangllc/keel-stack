@@ -18,7 +18,7 @@
         {
           "refId": "A",
           "legendFormat": "{{job}}",
-          "expr": "up{job=~\"otel-collector|victoriametrics|prometheus|vmalert|loki|tempo|alert-relay|node_exporter|cadvisor|blackbox\"}"
+          "expr": "up{job=~\"otel-collector|victoriametrics|prometheus|vmalert|loki|tempo|alert-relay|cadvisor|blackbox\"}"
         }
       ],
       "fieldConfig": {

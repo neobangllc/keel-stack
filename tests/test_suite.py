@@ -311,6 +311,29 @@ def test_multi_provider_rendering_and_compose() -> None:
         amp_sync = run_cli(["sync"], pathlib.Path(amp_td))
         check("keel-stack sync surfaces the aws-amp warning and still succeeds", amp_sync.returncode == 0 and "aws-amp" in amp_sync.stderr, amp_sync.stderr)
 
+    # Host/server monitoring is out of scope: nothing host-level is rendered by any preset
+    for preset in ("minimal", "full-oss", "cloud-hybrid"):
+        h_files, _ = render_all(resolve_config({"version": 1, "presets": [preset, "saas-pg-redis"]}), REPO_ROOT)
+        h_comp = yaml.safe_load(h_files["docker-compose.yml"])
+        h_all = "".join(h_files.values())
+        check(
+            f"[{preset}] no host monitoring: no node-exporter service, scrape job, HostDown/HostDisk alerts or host inhibition",
+            "node-exporter" not in h_comp["services"]
+            and "node_exporter" not in h_all
+            and "KeelStackHost" not in h_all
+            and 'scope=~"container|host"' not in h_all,
+        )
+    dash02 = (REPO_ROOT / "keel_stack" / "dashboards" / "02-docker-container-health.json").read_text(encoding="utf-8")
+    check("dashboard 02 has no host panels (node_* metrics)", "node_" not in dash02 and "Host" not in json.loads(dash02)["title"])
+    legacy_eff = resolve_config({"version": 1, "presets": ["minimal"], "collectors": {"node_exporter": True}})
+    check("legacy collectors.node_exporter: true still passes schema", not validate_against_schema({"version": 1, "collectors": {"node_exporter": True}}))
+    legacy_files, _ = render_all(legacy_eff, REPO_ROOT)
+    check(
+        "legacy collectors.node_exporter: true is ignored (nothing rendered) and warns",
+        "node-exporter" not in yaml.safe_load(legacy_files["docker-compose.yml"])["services"]
+        and any("node_exporter" in w for w in validate_semantics(legacy_eff, REPO_ROOT)[1]),
+    )
+
     # Verify PII scrub covers all 12 sensitive keys
     full_eff = resolve_config({"version": 1, "presets": ["full-oss"]})
     full_files, _ = render_all(full_eff, REPO_ROOT)

@@ -34,7 +34,7 @@ Only stateful volumes need backup; all configurations live in Git (`stack.yml`):
 
 ## Sizing & Scaling Guidelines
 
-| Profile | Host Spec | Recommended Presets |
+| Profile | Approx. resources for keel-stack itself | Recommended Presets |
 | --- | --- | --- |
 | Small SaaS / MVP | 2 vCPU / 4 GB RAM / 40 GB SSD | `minimal` + `secure-ingress` |
 | Production SaaS | 4 vCPU / 8 GB RAM / 100 GB SSD | `full-oss` + `saas-pg-redis` + `secure-ingress` |
@@ -49,16 +49,11 @@ Adjust container limits directly in `stack.yml` (`otel.mem_limit`, `otel.memory_
 - **Check**: Open Dashboard `04 - keel-stack Self-Health` → inspect `OTel Collector Exporter Queue & Memory` and `docker compose -f generated/docker-compose.yml logs --tail=100 otel-collector`.
 - **Fix**: Verify target storage health, increase `otel.mem_limit` + `otel.memory_limiter_mib`, or reduce `otel.tail_sampling.normal_sample_percentage`.
 
-### 2. `KeelStackHostDiskWarning` (>80%) / `KeelStackHostDiskCritical` (>90%)
-- **Cause**: High telemetry volume or Docker image build cache growth.
-- **Check**: Run `df -h` and `docker system df`.
-- **Fix**: Prune unused images (`docker image prune -af`), tighten `metrics.retention` / `logs.retention` / `traces.retention` in `stack.yml`, and run `keel-stack sync && keel-stack up`.
-
-### 3. `KeelStackContainerOOMKilled` / `KeelStackContainerCrashLooping`
+### 2. `KeelStackContainerOOMKilled` / `KeelStackContainerCrashLooping`
 - **Cause**: A SaaS service or observability container exceeded its `mem_limit`.
-- **Check**: Open Dashboard `02 - Docker Container & Host Health` → inspect memory working set vs limit, then check container logs in Loki.
+- **Check**: Open Dashboard `02 - Service Container Runtime` → inspect memory working set vs limit, then check container logs in Loki.
 - **Fix**: Diagnose memory leak via Tempo/Loki or raise `mem_limit` after confirming legitimate growth.
 
-### 4. `KeelStackProbeTlsCertExpiringSoon`
+### 3. `KeelStackProbeTlsCertExpiringSoon`
 - **Cause**: A monitored HTTPS endpoint's TLS certificate expires within `probes.tls_expiry_warn_days` (default `14` days).
 - **Fix**: Check Caddy ACME renewal logs (`docker compose -f generated/docker-compose.yml logs caddy`) or renew the upstream certificate.

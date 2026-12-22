@@ -15,8 +15,8 @@ Presets are applied in order before explicit overrides in `stack.yml`:
 
 | Preset | Footprint | What it enables |
 | --- | --- | --- |
-| `minimal` | 2C4G | OTel Collector + VictoriaMetrics + vmalert + Alertmanager + Loki + Grafana + cAdvisor + node_exporter + Blackbox + Feishu `alert-relay` |
-| `full-oss` | 4C8G | Everything in `minimal` + Tempo (7d) + GlitchTip (web, worker, Postgres, Redis) |
+| `minimal` | Smallest local stack | OTel Collector + VictoriaMetrics + vmalert + Alertmanager + Loki + Grafana + cAdvisor (service containers) + Blackbox + Feishu `alert-relay` |
+| `full-oss` | Full local OSS stack | Everything in `minimal` + Tempo (7d) + GlitchTip (web, worker, Postgres, Redis) |
 | `cloud-hybrid` | 1C2G | Local OTel Collector (cardinality guard, PII scrub, tail sampling) + Grafana, with storage slots pointed at external OTLP/SaaS endpoints |
 | `saas-pg-redis` | Add-on | Enables `postgres_exporter`, `redis_exporter`, and Cron/Worker heartbeat stale alerting |
 | `secure-ingress` | Add-on | Enables Caddy reverse proxy with automatic HTTPS + Bearer token auth for OTLP & PromQL |
@@ -40,7 +40,7 @@ Presets are applied in order before explicit overrides in `stack.yml`:
   - `tail_sampling`: `{ enabled: true, decision_wait: 10s, slow_threshold_ms: 1000, normal_sample_percentage: 10 }`
 - **`metrics` / `traces` / `logs` / `errors` / `probes` / `notify`**: See [Providers Guide](providers.md).
 - **`collectors`**:
-  - `cadvisor`, `node_exporter`, `postgres`, `redis`, `cron_heartbeat`, `cron_max_age_seconds`
+  - `cadvisor`, `postgres`, `redis`, `cron_heartbeat`, `cron_max_age_seconds` (`node_exporter` is deprecated and ignored: host monitoring is out of scope)
 - **`services`**: List of onboarded SaaS services (`name`, `health_url`, `ready_url`, `metrics_scrape_target`, `alert_route`, `runbook_url`, `keel_alert_rules`, `slo`).
 - **`extensions`**:
   - `extra_scrape_configs`: Extra Prometheus/VictoriaMetrics scrape jobs

@@ -16,7 +16,7 @@ version: 1
 name: my-saas-obs
 
 presets:
-  - full-oss        # 4C8G 全开源黄金栈：OTel + VictoriaMetrics + vmalert + Loki + Tempo + GlitchTip + Grafana + Blackbox + 飞书 Relay
+  - full-oss        # 全开源本地栈：OTel + VictoriaMetrics + vmalert + Loki + Tempo + GlitchTip + Grafana + Blackbox + 飞书 Relay
   - saas-pg-redis   # 追加 postgres_exporter、redis_exporter 与 Cron/Worker 心跳告警
   - secure-ingress  # 启用 Caddy 自动 HTTPS + OTLP / PromQL Bearer Token 鉴权
 
@@ -76,7 +76,7 @@ SaaS 业务 ──OTLP──► [Caddy TLS+鉴权] ──► OTel Collector（me
 1. **OTel 管道加固**：首位必挂 `memory_limiter`；Metrics 管道自动剥离 `tenant_id` / `user_id` / `request_id` / `trace_id` / `session_id` / `email` / `raw_url`（Traces/Logs 完整保留）；Traces/Logs 自动脱敏敏感凭据；尾部采样 100% 保留错误与慢请求（默认 `>= 1000ms`），正常流量按 10% 采样。
 2. **内存与磁盘硬上限**：每个容器强制配置 `restart: unless-stopped`、`mem_limit`、`json-file` 日志轮转（`20m × 3`）和真实 `healthcheck`；所有本地存储强制写入保留期（默认指标 `30d` / 日志 `14d` + Compactor / 链路 `7d`）。
 3. **100% GitOps 零手工点 UI**：数据源、4 套看板、告警规则、抑制策略与 Caddy 配置全部由代码生成，换机 5 分钟满血重建。
-4. **告警治理防疲劳**：`P0`/`P1`/`P2` 分级路由 + 宿主机/容器根因抑制；飞书交互卡片直达 **5 分钟现场窗口 Grafana / Loki / Tempo 链接 + Runbook 链接**。
+4. **告警治理防疲劳**：`P0`/`P1`/`P2` 分级路由 + 服务根因抑制（服务容器 OOM/崩溃循环时抑制该服务的 HTTP 告警；探针失败时抑制其延迟告警）；飞书交互卡片直达 **5 分钟现场窗口 Grafana / Loki / Tempo 链接 + Runbook 链接**。
 5. **安全与双向死手开关**：内部端口默认绑定 `127.0.0.1`，`keel-stack check` 拦截无鉴权公网裸奔；`alert-relay` 暴露 `/healthz` 供外部 `keel probes` 探测并支持定时外发心跳。
 
 ## 15 分钟接入任意 SaaS 服务

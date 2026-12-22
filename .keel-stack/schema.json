@@ -412,10 +412,10 @@
     "collectors": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Host, container, database, and worker metric collectors.",
+      "description": "Service-runtime collectors: service containers (cAdvisor), service dependencies (Postgres, Redis), and cron/worker heartbeats.",
       "properties": {
         "cadvisor": { "type": "boolean", "default": true },
-        "node_exporter": { "type": "boolean", "default": true },
+        "node_exporter": { "type": "boolean", "default": false, "description": "Deprecated and ignored: host/server monitoring is out of scope (keel-stack only models service health). Kept so existing stack.yml files still validate; `keel-stack sync` warns when it is true." },
         "postgres": { "type": "boolean", "default": false },
         "redis": { "type": "boolean", "default": false },
         "cron_heartbeat": { "type": "boolean", "default": false },
