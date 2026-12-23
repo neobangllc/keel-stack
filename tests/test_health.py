@@ -21,6 +21,8 @@ from keel_stack.health.model import (  # noqa: E402
     HEALTH_SCHEMA_VERSION,
     TIER_DEFAULTS,
     detect_generator,
+    discover_health_sources,
+    health_files,
     capabilities_for_level,
     required_capabilities,
     sentry_tag,
@@ -310,11 +312,106 @@ def test_schema_version_and_keel_origin() -> None:
         check("plan's checkup summary shows the source", "orders-api [standard · api]" in plan.stdout and "来源：keel 生成" in plan.stdout, plan.stdout + plan.stderr)
 
 
+def test_health_sources() -> None:
+    print("\n[health 5] stack.yml health_sources: many service repos at once")
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        ops = root / "ops"
+        ops.mkdir()
+
+        def put(rel: str, doc: dict[str, Any], header: str = KEEL_HEADER) -> None:
+            f = root / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(header + yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+        put("repos/orders/ops/health.yml", keel_doc("orders-api"))
+        put("repos/jobs/ops/health.yml", {**keel_doc("jobs-api"), "version": 2})
+        future = keel_doc("pay-api", schema_version="1.4")
+        future["service"]["future_field"] = 1
+        put("repos/pay/ops/health.yml", future)
+        put("repos/broken/ops/health.yml", {**keel_doc("broken-api"), "service": {"name": "broken-api", "tier": "gold"}})
+        put("extra/web.health.yml", {k: v for k, v in keel_doc("web").items() if k != "generated_by"}, header="")
+        put("extra/dup.health.yml", keel_doc("orders-api"))
+        put("extra/node_modules/pkg/health.yml", keel_doc("ignored-api"))
+        put("extra/.cache/health.yml", keel_doc("ignored-too"))
+        raw = {
+            "version": 1,
+            "name": "multi",
+            "providers": {"notify": "feishu"},
+            "health_sources": ["../repos/*/ops/health.yml", "../repos/missing/ops/health.yml", "../extra", "../nowhere/**/health.yml"],
+            "services": [{"name": "orders-api", "owner": "team-orders"}],
+        }
+        check("stack schema accepts health_sources", validate_against_schema(raw) == [], str(validate_against_schema(raw)))
+        eff = resolve_config(raw)
+        found, issues = discover_health_sources(eff, ops)
+        kinds = sorted((i["kind"], i["file"] or i["source"]) for i in issues)
+        check(
+            "glob and directory entries found; node_modules / hidden dirs skipped",
+            sorted(f["name"] for f in found) == ["orders-api", "web"],
+            str(found),
+        )
+        check(
+            "issues: two entries that match nothing, version 2, newer minor, invalid, duplicate name",
+            kinds == [
+                ("duplicate", "../extra/dup.health.yml"),
+                ("invalid", "../repos/broken/ops/health.yml"),
+                ("not_found", "../nowhere/**/health.yml"),
+                ("not_found", "../repos/missing/ops/health.yml"),
+                ("version_mismatch", "../repos/jobs/ops/health.yml"),
+                ("version_mismatch", "../repos/pay/ops/health.yml"),
+            ],
+            str(kinds),
+        )
+        svcs, errs = load_service_health(eff, ops)
+        by = {s["name"]: s for s in svcs}
+        check(
+            "found files become services; a services[] entry without health_file fills gaps; problem files do not block the rest",
+            not errs and sorted(by) == ["orders-api", "web"] and by["orders-api"]["owner"] == "team-orders"
+            and by["orders-api"]["origin"]["kind"] == "generated" and by["orders-api"]["origin"]["file"] == "../repos/orders/ops/health.yml"
+            and by["web"]["origin"] == {"kind": "file", "file": "../extra/web.health.yml"},
+            f"{errs} {list(by)}",
+        )
+        check("discovered files count for the sync fingerprint", (root / "repos/orders/ops/health.yml").resolve() in health_files(eff, ops))
+        sem_errs, sem_warns = validate_semantics(eff, ops)
+        check("source problems are warnings for check/sync, not errors", not sem_errs and sum("health_sources:" in w for w in sem_warns) == 6, f"{sem_errs} {sem_warns}")
+
+        (ops / "stack.yml").write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("SENTRY_", "BETTERSTACK_", "ALERT_WEBHOOK", "FEISHU_"))}
+        cli = str(REPO_ROOT / "bin" / "keel-stack")
+        plan = subprocess.run([cli, "plan"], cwd=str(ops), env=env, capture_output=True, text=True)
+        check(
+            "plan lists the sources: found, not found, version mismatch",
+            plan.returncode == 0
+            and "✓ 已找到   ../repos/*/ops/health.yml：1 个文件，1 个是生成的（orders-api）" in plan.stdout
+            and "❌ 找不到  ../repos/missing/ops/health.yml：" in plan.stdout
+            and "⛔ 版本不匹配  ../repos/jobs/ops/health.yml（来自 ../repos/*/ops/health.yml）：version 2 is newer" in plan.stdout
+            and "按 health schema 1.4 生成" in plan.stdout
+            and "health.yml 来源问题 6" in plan.stdout,
+            plan.stdout + plan.stderr,
+        )
+        gate = subprocess.run([cli, "plan", "--fail-on", "drift", "--json"], cwd=str(ops), env=env, capture_output=True, text=True)
+        pj = json.loads(gate.stdout or "{}")
+        check("plan --fail-on drift exits 1 on source problems; JSON carries sources", gate.returncode == 1 and pj.get("drift") is True and len(pj["sources"]["issues"]) == 6, gate.stdout[-500:] + gate.stderr)
+        doc = subprocess.run([cli, "doctor", "--offline"], cwd=str(ops), env=env, capture_output=True, text=True)
+        check("doctor shows the same source section", "health.yml 来源（stack.yml health_sources）" in doc.stdout and "⛔ 版本不匹配" in doc.stdout, doc.stdout + doc.stderr)
+        chk = subprocess.run([cli, "sync", "--config", str(ops / "stack.yml")], cwd=str(ops), env=env, capture_output=True, text=True)
+        check("keel-stack sync succeeds and warns about the source problems", chk.returncode == 0 and "health_sources:" in chk.stderr, chk.stdout[-300:] + chk.stderr[-600:])
+
+        clean = {**raw, "health_sources": ["../repos/orders/ops/health.yml", "../extra/web.health.yml"]}
+        (ops / "stack.yml").write_text(yaml.safe_dump(clean, sort_keys=False), encoding="utf-8")
+        _, issues = discover_health_sources(resolve_config(clean), ops)
+        check("no issues when every source resolves", issues == [], str(issues))
+        pinned = {**raw, "health_sources": ["../extra"], "services": [{"name": "web", "health_file": "../repos/orders/ops/health.yml"}]}
+        _, issues = discover_health_sources(resolve_config(pinned), ops)
+        check("a services[] health_file pointing elsewhere wins over a found file of the same name", any(i["kind"] == "duplicate" and "web" in i["message"] for i in issues), str(issues))
+
+
 def main() -> int:
     test_contract_model()
     test_catalog_render()
     test_providers()
     test_schema_version_and_keel_origin()
+    test_health_sources()
     print(f"\nHealth summary: {PASSED}/{PASSED + FAILED} checks passed, {FAILED} failed.")
     return 1 if FAILED else 0
 

@@ -17,7 +17,9 @@ A service is *managed* by the health engine when it sets ``tier`` or
 from __future__ import annotations
 
 import copy
+import glob
 import json
+import os
 import pathlib
 import re
 from typing import Any
@@ -344,11 +346,157 @@ def _resolve_path(base_dir: pathlib.Path, p: str) -> pathlib.Path:
 
 def health_files(eff: dict[str, Any], base_dir: pathlib.Path) -> list[pathlib.Path]:
     """All health.yml files referenced from stack.yml (for fingerprinting and drift)."""
-    return [
+    out = [
         _resolve_path(base_dir, str(svc["health_file"]))
         for svc in eff.get("services") or []
         if svc.get("health_file")
     ]
+    found, _ = discover_health_sources(eff, base_dir)
+    return out + [f["path"] for f in found if f["path"] not in out]
+
+
+# health_sources: health.yml files from many service repos at once.
+# A directory is searched recursively for these names; these directories are skipped.
+HEALTH_FILE_NAMES = ("health.yml", "health.yaml")
+HEALTH_FILE_SUFFIXES = (".health.yml", ".health.yaml")
+_SKIP_DIRS = {"node_modules", "generated", "vendor", "venv", "dist", "build", "target", "__pycache__"}
+SOURCE_ISSUE_LABEL = {
+    "not_found": "❌ 找不到",
+    "version_mismatch": "⛔ 版本不匹配",
+    "invalid": "❌ 格式错误",
+    "duplicate": "❌ 重名",
+}
+
+
+def _is_health_file_name(name: str) -> bool:
+    return name in HEALTH_FILE_NAMES or name.endswith(HEALTH_FILE_SUFFIXES)
+
+
+def _walk_dir(root: pathlib.Path) -> list[pathlib.Path]:
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d not in _SKIP_DIRS)
+        out.extend(pathlib.Path(dirpath) / f for f in sorted(filenames) if _is_health_file_name(f))
+    return out
+
+
+def _expand_source(entry: str, base_dir: pathlib.Path) -> list[pathlib.Path]:
+    """Files an entry of health_sources stands for: a file, a directory (searched recursively) or a glob."""
+    path = pathlib.Path(os.path.expanduser(entry))
+    path = path if path.is_absolute() else base_dir / path
+    if any(ch in entry for ch in "*?["):
+        out: list[pathlib.Path] = []
+        for m in sorted(glob.glob(str(path), recursive=True)):
+            mp = pathlib.Path(m)
+            out.extend(_walk_dir(mp) if mp.is_dir() else [mp] if mp.is_file() else [])
+        return [p.resolve() for p in out]
+    if path.is_dir():
+        return [p.resolve() for p in _walk_dir(path)]
+    return [path.resolve()] if path.is_file() else []
+
+
+def _display_path(path: pathlib.Path, base_dir: pathlib.Path) -> str:
+    try:
+        return os.path.relpath(path, base_dir.resolve())
+    except ValueError:  # another drive on Windows
+        return str(path)
+
+
+def discover_health_sources(eff: dict[str, Any], base_dir: pathlib.Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Find the health.yml files listed by stack.yml `health_sources`.
+
+    Returns (found, issues). Each found file is {source, path, file, name, generated_by}. Each
+    issue is {source, file, kind, message} with kind one of not_found,
+    version_mismatch, invalid, duplicate. A file with an issue is skipped; the
+    other services are still loaded, so one bad repo does not block the rest.
+    """
+    found: list[dict[str, Any]] = []
+    issues: list[dict[str, Any]] = []
+    entries = [str(e) for e in eff.get("health_sources") or []]
+    if not entries:
+        return found, issues
+    # services[] entries that point at a health_file elsewhere own their name.
+    pinned = {
+        str(svc.get("name")): _resolve_path(base_dir, str(svc["health_file"]))
+        for svc in eff.get("services") or []
+        if svc.get("health_file")
+    }
+    seen_paths: set[pathlib.Path] = set()
+    names: dict[str, str] = {}
+    for entry in entries:
+        paths = _expand_source(entry, base_dir)
+        if not paths:
+            issues.append({"source": entry, "file": "", "kind": "not_found",
+                           "message": "没有匹配的 health.yml（路径写错，或服务仓库没有检出到这里）"})
+            continue
+        for path in paths:
+            if path in seen_paths:
+                continue
+            seen_paths.add(path)
+            rel = _display_path(path, base_dir)
+
+            def issue(kind: str, message: str) -> None:
+                issues.append({"source": entry, "file": rel, "kind": kind, "message": message})
+
+            try:
+                text = path.read_text(encoding="utf-8")
+                doc = yaml.safe_load(text)
+            except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+                issue("invalid", f"读不了：{str(exc).splitlines()[0]}")
+                continue
+            problem = version_problem(doc)
+            if problem:
+                issue("version_mismatch", problem)
+                continue
+            errs = validate_health_document(doc)
+            if errs:
+                newer = newer_minor(doc)
+                if newer:
+                    issue("version_mismatch", f"按 health schema {newer} 生成，这个 keel-stack 只认识 {HEALTH_SCHEMA_VERSION}：升级 keel-stack（{errs[0]}）")
+                else:
+                    issue("invalid", "; ".join(errs[:3]) + (f"（还有 {len(errs) - 3} 处）" if len(errs) > 3 else ""))
+                continue
+            name = str(doc["service"]["name"])
+            if name in pinned and pinned[name] != path:
+                issue("duplicate", f"服务 {name} 已在 services[] 用 health_file 指向 {_display_path(pinned[name], base_dir)}，这个文件被忽略")
+                continue
+            if name in names:
+                issue("duplicate", f"服务 {name} 已由 {names[name]} 声明，这个文件被忽略")
+                continue
+            names[name] = rel
+            gen = detect_generator(doc, text)
+            found.append({"source": entry, "path": path, "file": rel, "name": name, "generated_by": gen["tool"] if gen else ""})
+    return found, issues
+
+
+def source_report(eff: dict[str, Any], base_dir: pathlib.Path) -> dict[str, Any]:
+    """health_sources summary for plan / doctor: files found per entry, and the issues."""
+    found, issues = discover_health_sources(eff, base_dir)
+    entries = []
+    for entry in [str(e) for e in eff.get("health_sources") or []]:
+        files = [f for f in found if f["source"] == entry]
+        entries.append({
+            "source": entry,
+            "files": [f["file"] for f in files],
+            "services": [f["name"] for f in files],
+            "generated": sum(1 for f in files if f["generated_by"]),
+        })
+    return {"entries": entries, "issues": issues}
+
+
+def render_source_lines(report: dict[str, Any]) -> list[str]:
+    """Chinese text lines for the health_sources section (empty when health_sources is not used)."""
+    if not report["entries"]:
+        return []
+    lines = ["━━ health.yml 来源（stack.yml health_sources）"]
+    for e in report["entries"]:
+        if e["files"]:
+            gen = f"，{e['generated']} 个是生成的" if e["generated"] else "，都是手写的"
+            lines.append(f"  ✓ 已找到   {e['source']}：{len(e['files'])} 个文件{gen}（{', '.join(e['services'])}）")
+    for i in report["issues"]:
+        where = f"{i['file']}（来自 {i['source']}）" if i["file"] else i["source"]
+        lines.append(f"  {SOURCE_ISSUE_LABEL[i['kind']]}  {where}：{i['message']}")
+    return lines
 
 
 def _inline_declaration(svc: dict[str, Any]) -> dict[str, Any]:
@@ -482,7 +630,20 @@ def load_service_health(eff: dict[str, Any], base_dir: pathlib.Path) -> tuple[li
     services: list[dict[str, Any]] = []
     errors: list[str] = []
     seen: set[str] = set()
+    # Files found through health_sources join services[] by name: a services[] entry
+    # without health_file takes the found file as its health_file (its inline fields
+    # fill gaps); the rest become services of their own. Problem files are skipped
+    # and reported by source_report() instead of failing the whole stack.
+    found, _ = discover_health_sources(eff, base_dir)
+    by_name = {f["name"]: f for f in found}
+    declared: list[dict[str, Any]] = []
     for svc in eff.get("services") or []:
+        f = by_name.pop(str(svc.get("name")), None)
+        if f and not svc.get("health_file"):
+            svc = {**svc, "health_file": f["file"]}
+        declared.append(svc)
+    declared.extend({"name": f["name"], "health_file": f["file"]} for f in by_name.values())
+    for svc in declared:
         inline = _inline_declaration(svc)
         label = f"services[{svc.get('name')}]"
         source = "stack.yml"

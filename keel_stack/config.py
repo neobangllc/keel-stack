@@ -184,6 +184,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "cron_max_age_seconds": 3600,
     },
     "services": [],
+    "health_sources": [],
     "extensions": {
         "extra_scrape_configs": [],
         "extra_alert_rules_dirs": [],
@@ -621,6 +622,12 @@ def validate_semantics(
 
     _, health_errs = load_service_health(eff, base_dir)
     errors.extend(health_errs)
+    # health_sources problems never block the stack: the file is skipped and plan lists it.
+    from .health.model import discover_health_sources
+
+    for issue in discover_health_sources(eff, base_dir)[1]:
+        where = issue["file"] or issue["source"]
+        warnings.append(f"health_sources: {where}: {issue['kind']}: {issue['message']}")
 
     # 7. Validate Contract A imported alert rules and extension paths
     for src_label, rule_path in collect_imported_rule_files(eff, base_dir):
