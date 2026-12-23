@@ -143,7 +143,7 @@ SaaS 业务 ──OTLP──► [Caddy TLS+鉴权] ──► OTel Collector（me
 1. **启动底座**：`keel-stack init --preset full-oss && cp .env.example .env && keel-stack check && keel-stack up`
 2. **业务 Compose 追加 5 行环境变量**：参考 [`starters/docker-compose.app-snippet.yml`](starters/docker-compose.app-snippet.yml)
 3. **拷贝极薄语言 Starter**：[`starters/go/`](starters/go/README.md) · [`starters/node-ts/`](starters/node-ts/README.md) · [`starters/python/`](starters/python/README.md)
-4. **与 `keel` 无缝握手（可选）**：一键打通 Contract A（吞入 `ops/keel-alert-rules.yml`）、Contract B（上线竖线标注 + GlitchTip Release）、Contract C（发布后 PromQL SLO 门禁自动回滚），详见 [`docs/keel-integration.md`](docs/keel-integration.md)。
+4. **与 `keel` 对接（可选）**：`keel.yml` 是唯一的服务配置；keel 为每个服务生成 `health.yml`，keel-stack 据此接好各家服务（`health_sources` 一次读入多个仓库），keel 发版时登记 Sentry release（达到 L3），并在发版后检查健康接口和 Sentry 新错误数。原来的 PromQL 方案（Contract A / C）保留为自建可选项。详见 [`docs/keel-integration.md`](docs/keel-integration.md) 和 [`examples/keel-e2e/`](examples/keel-e2e/README.md)。
 
 ## 文档导航
 - [初创团队 10 分钟接入指南](docs/startup-quickstart.md)
@@ -151,7 +151,7 @@ SaaS 业务 ──OTLP──► [Caddy TLS+鉴权] ──► OTel Collector（me
 - [配置参考（`stack.yml` 与 CLI 命令）](docs/configuration.md)
 - [6 大可插拔槽位与云后端切换](docs/providers.md)
 - [15 分钟 SaaS 接入指南](docs/saas-onboarding.md)
-- [与 `keel` 双仓集成（Contracts A / B / C）](docs/keel-integration.md)
+- [与 `keel` 对接（keel.yml → health.yml → plan / apply / verify）](docs/keel-integration.md)
 - [运维手册、备份恢复与常见 Runbook](docs/operations.md)
 - [服务健康契约（`health.yml`）](docs/health-contract.md)
 - [配置示例](examples/full-oss.stack.yml) · [更新日志](CHANGELOG.md) · [开源协议](LICENSE)

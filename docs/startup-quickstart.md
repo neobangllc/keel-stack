@@ -18,6 +18,8 @@
 唯一需要自己跑的是一个很小的 `alert-relay`，它把 Sentry 告警转成飞书卡片。
 
 > 字段的完整说明见 [服务健康契约（health.yml）与 plan / apply](health-contract.md)。
+>
+> **已经在用 keel？** 不用手写 `health.yml`：服务团队在 `keel.yml` 里写服务信息，keel 生成 `health.yml`，运维的 `stack.yml` 用 `health_sources` 一次读入所有服务仓库的文件。完整示例和从零到 `verify` 的步骤见 [`examples/keel-e2e/`](../examples/keel-e2e/README.md)，原理见 [keel 对接说明](keel-integration.md)。
 
 ## 0. 准备账号（一次性，约 3 分钟）
 
@@ -68,7 +70,7 @@ services:
     health_file: ../billing-api/worker.health.yml
 ```
 
-每个服务一个 `health.yml`（放在服务仓库里，以后由 keel 生成）：
+每个服务一个 `health.yml`，放在服务仓库里。用 keel 的话由 keel 根据 `keel.yml` 生成（见 [`examples/keel-e2e/`](../examples/keel-e2e/README.md)），不用 keel 就照下面手写：
 
 ```yaml
 version: 1
@@ -182,5 +184,6 @@ keel-stack verify --yes           # 真的发
 
 ## 下一步
 
-- 要达到 **L3**：在发布流程里创建 Sentry release，例如用 `sentry-cli releases new/finalize` 或 `getsentry/action-release`。
+- 要达到 **L3**：在发布流程里创建 Sentry release。用 keel 的话，keel 的发布流程会自动登记（见 [keel 对接说明](keel-integration.md#4-keel-registers-a-sentry-release)）；否则用 `sentry-cli releases new/finalize` 或 `getsentry/action-release`。
+- 服务多了：在 `stack.yml` 里用 `health_sources` 一次读入多个服务仓库的 `health.yml`（见 [health_sources](health-contract.md#1-where-a-declaration-lives)）。
 - 还不能做的：扫描仓库自动生成 YAML（`init`），以及自动部署 alert-relay。见 [后续计划](health-contract.md#11-not-yet--roadmap)。
