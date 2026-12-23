@@ -35,7 +35,7 @@ keel-e2e/
 
 在每个服务仓库里，把服务的信息写进 [`keel.yml`](orders-api/keel.yml) 的 `service` 段：名字、类型（kind）、重要程度（tier）、负责团队、地址和健康检查路径、用哪家服务（`providers`，例如 `providers.errors` 写 Sentry 项目和区分服务的 tag）、后台任务的心跳、发版相关的 `observability` 开关等。`providers` 会原样复制进 health.yml。
 
-然后：
+只要 `keel.yml` 里有 `service` 段，`keel sync` 默认就会生成 `ops/health.yml`（`service.health_file` 可以换路径，写 `false` 关闭）。然后：
 
 ```bash
 keel sync            # 生成 ops/health.yml
@@ -53,7 +53,7 @@ health_sources:
   - ../*/ops/health.yml      # 每个服务仓库都检出在运维仓库旁边
 ```
 
-在 CI 里可以用 `actions/checkout` 的 `path:` 把各个服务仓库检出到相邻目录；也可以让每个服务的发布流程把生成的 `health.yml` 复制到运维仓库的某个目录，然后 `health_sources` 写那个目录。
+推荐做法：在运维仓库的 CI 里用 `actions/checkout` 的 `path:` 把各个服务仓库一起检出到相邻目录，直接读它们最新的 `health.yml`，服务改了 `keel.yml` 下次运行就生效，不用复制文件（完整的 workflow 见 [health contract §1](../../docs/health-contract.md#1-where-a-declaration-lives)）。也可以让每个服务的发布流程把生成的 `health.yml` 复制到运维仓库的某个目录，再让 `health_sources` 指向那个目录，但这样容易过期。
 
 ## 3. 看计划
 
@@ -89,7 +89,7 @@ keel-stack apply          # 显示计划，输入 yes 才执行；CI 里用 --ye
 
 ## 5. keel 发版：登记 Sentry release
 
-keel 的 `release.yml` 发版时会在 Sentry 登记一个 release（例如 `orders-api@1.4.2`），应用的 Sentry SDK 也要用同一个 release 名。见 [keel 对接说明第 4 步](../../docs/keel-integration.md#4-keel-registers-a-sentry-release)。
+keel 的 `release.yml` 发版时会在 Sentry 登记一个 release，名字固定是 `<服务名>@<版本号>`（例如 `orders-api@1.4.2`），应用的 Sentry SDK 也要用同一个 release 名。见 [keel 对接说明第 4 步](../../docs/keel-integration.md#4-keel-registers-a-sentry-release)。
 
 ## 6. 体检：看到 L3
 
@@ -120,7 +120,7 @@ keel-stack verify --yes    # 真的发：测试卡片、测试错误、测试事
 
 之后每次发版，keel 的 `post-deploy-verify.yml` 会：
 1. 请求 `/readyz`、`/healthz`，直到返回 2xx；
-2. 等 `keel.yml` 里 `observability.verify_sentry_minutes` 设的分钟数（示例是 10），然后查 Sentry 里这个 release 新出现的 issue 数，超过 `verify_sentry_max_new_issues`（示例是 0）就判失败。这个检查由 `observability.verify_sentry` 开关，用 Sentry 时默认打开；
+2. 等 `keel.yml` 里 `observability.verify_sentry_minutes` 设的分钟数（示例是 10），然后查 Sentry 里这个 release 新出现的 issue 数，超过 `verify_sentry_max_new_issues`（示例是 0）就判失败。默认等 10 分钟、允许 0 个新错误，每个服务可以在自己的 `keel.yml` 里改。这个检查由 `observability.verify_sentry` 开关，用 Sentry 时默认打开；
 3. 失败时回滚（如果配置了）并发 P0 告警。
 
 不需要自建 Prometheus。见 [keel 对接说明第 6 步](../../docs/keel-integration.md#6-keels-post-deploy-check-health-endpoints--new-sentry-errors)。

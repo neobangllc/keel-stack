@@ -54,7 +54,7 @@ The field names are keel's; see keel's `docs/service-health.md`. The example in 
 
 ## 2. keel generates `health.yml`
 
-`keel sync` writes the service's health contract, usually to `ops/health.yml`, in the format defined by keel-stack:
+Whenever `keel.yml` has a `service` section, `keel sync` writes the service's health contract by default, to `ops/health.yml` (`service.health_file` picks another path; `false` turns it off), in the format defined by keel-stack:
 
 - schema: [`.keel-stack/health.schema.json`](../.keel-stack/health.schema.json), `$id` `https://github.com/brizenchi/keel-stack/schemas/health/v1.json`;
 - fields and meaning: [health contract](health-contract.md);
@@ -100,7 +100,7 @@ health_sources:
   - ../services/*/ops/health.yml     # one checkout per service repo
 ```
 
-Files that are missing, or whose format version this keel-stack cannot read, are listed by `keel-stack plan` (`❌ 找不到`, `⛔ 版本不匹配`) and skipped; `plan --fail-on drift` fails until they are fixed. See [health contract §1](health-contract.md#1-where-a-declaration-lives).
+**Recommended:** check every service repo out next to the operations repo in CI and read the latest `health.yml` directly; see the workflow in [health contract §1](health-contract.md#1-where-a-declaration-lives). Files that are missing, or whose format version this keel-stack cannot read, are listed by `keel-stack plan` (`❌ 找不到`, `⛔ 版本不匹配`) and skipped; `plan --fail-on drift` fails until they are fixed. See [health contract §1](health-contract.md#1-where-a-declaration-lives).
 
 Then:
 
@@ -117,7 +117,7 @@ Details: [health contract §8–10](health-contract.md#8-checkup-keel-stack-doct
 
 When keel's `release.yml` ships a version, it creates a Sentry release for the service and records a deploy (for example with `getsentry/action-release` or `sentry-cli releases new / set-commits / finalize / deploys new`).
 
-Use one release name everywhere. The application must send the same value as its Sentry SDK `release` option (for example from a `SENTRY_RELEASE` environment variable set at deploy time), otherwise errors are not attributed to the release and step 6 cannot count them.
+Release names are `<service>@<version>`, for example `orders-api@1.4.2`, where `<service>` is `service.name`. Use that one name everywhere. The application must send the same value as its Sentry SDK `release` option (for example from a `SENTRY_RELEASE` environment variable set at deploy time), otherwise errors are not attributed to the release and step 6 cannot count them.
 
 GitHub secrets / variables in the service repo:
 
@@ -146,7 +146,7 @@ After a deploy, keel's `post-deploy-verify.yml` decides whether the release is h
 2. **New Sentry errors.** After a short soak time, it asks the Sentry API how many *new* issues were first seen in this release (`firstRelease:<release>`; for a shared project also filtered on the service's tag, such as `server_name:orders-api`). More than the allowed number fails the check.
 3. **On failure** keel rolls back (if configured) and sends a P0 alert through its own Feishu route.
 
-The settings live in `keel.yml` under `service.observability`: `verify_sentry` turns the check on (default `true` when `providers.errors` is `sentry`), `verify_sentry_minutes` is the soak time in minutes (0–30, default 10), and `verify_sentry_max_new_issues` is how many new issues are allowed (default 0). keel-stack does not take part in this check, but it guarantees the inputs: the health URLs are probed by Better Stack, the Sentry project and its alert rule exist, and new issues also reach Feishu through alert-relay.
+The settings live in `keel.yml` under `service.observability`: `verify_sentry` turns the check on (default `true` when `providers.errors` is `sentry`), `verify_sentry_minutes` is the soak time in minutes (0–30, default 10), and `verify_sentry_max_new_issues` is how many new issues are allowed (default 0). The defaults (wait 10 minutes, allow 0 new issues) apply to every service; each service can override them in its own `keel.yml`. keel-stack does not take part in this check, but it guarantees the inputs: the health URLs are probed by Better Stack, the Sentry project and its alert rule exist, and new issues also reach Feishu through alert-relay.
 
 | Kind | Name | Value |
 |---|---|---|

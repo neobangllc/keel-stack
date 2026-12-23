@@ -37,7 +37,28 @@ health_sources:
   | `❌ 重名` | Two files declare the same `service.name`, or `services[]` already points that name at another file |
 
 - `keel-stack plan --fail-on drift` exits 1 while any of these remain, so CI notices a renamed repo or an outdated keel-stack. `plan --json` / `doctor --json` carry them under `sources.issues`.
-- Where the repos come from is up to you: check them out side by side in CI (`actions/checkout` with `path:`), use git submodules, or let each service's release job copy its generated `health.yml` into the operations repo (then a directory entry is enough).
+- **Recommended: check the service repos out side by side in CI** and read their latest `health.yml` directly, so a `keel.yml` change reaches keel-stack on the next run without any copying:
+
+  ```yaml
+  # .github/workflows/health.yml (operations repo)
+  jobs:
+    plan:
+      runs-on: ubuntu-latest
+      steps:
+        - uses: actions/checkout@v4
+          with: { path: ops }
+        - uses: actions/checkout@v4
+          with: { repository: acme/orders-api, path: services/orders-api, token: ${{ secrets.REPOS_READ_TOKEN }} }
+        - uses: actions/checkout@v4
+          with: { repository: acme/invoice-worker, path: services/invoice-worker, token: ${{ secrets.REPOS_READ_TOKEN }} }
+        - run: keel-stack plan --fail-on drift --config ops/stack.yml   # health_sources: ["../services/*/ops/health.yml"]
+          env:
+            SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+            SENTRY_ORG: acme
+            BETTERSTACK_API_TOKEN: ${{ secrets.BETTERSTACK_API_TOKEN }}
+  ```
+
+  Alternatives: git submodules, or each service's release job copying its generated `health.yml` into the operations repo (then a directory entry is enough). Both can go stale, so prefer the checkout.
 
 ## 2. Fields
 
