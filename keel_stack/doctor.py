@@ -21,7 +21,7 @@ import unicodedata
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from .health.model import CAPABILITIES, LEVELS, load_service_health, required_capabilities, sentry_tag
+from .health.model import CAPABILITIES, LEVELS, load_service_health, origin_label, required_capabilities, sentry_tag
 from .vendors import betterstack, feishu, sentry
 from .vendors.http import VendorError
 
@@ -322,6 +322,7 @@ def diagnose(eff: dict[str, Any], base_dir: pathlib.Path, only: str | None = Non
                 "tier": svc["tier"],
                 "target_level": svc["level"],
                 "kind": svc["kind"],
+                "origin": svc.get("origin") or {"kind": "inline"},
                 "achieved_level": _achieved_level(svc, results),
                 # Highest level reachable if every unverified capability turns out connected:
                 # tells "blocked only by missing credentials" apart from "really not connected".
@@ -359,6 +360,7 @@ def render_text(report: dict[str, Any]) -> str:
         if ceiling and ceiling != s["achieved_level"]:
             reached += f"（有未核实项：补齐凭据后最高可能 {ceiling}）"
         lines.append(f"━━ {s['name']}  [{s['tier']} · {s['kind']}]  目标 {s['target_level']} · 当前 {reached}")
+        lines.append(f"  来源：{origin_label(s.get('origin') or {})}")
         for c in s["capabilities"]:
             req = "" if c["required"] else "（目标等级不要求）"
             prov = c["provider"] or "未声明"

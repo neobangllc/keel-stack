@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .doctor import _pad
-from .health.model import load_service_health
+from .health.model import load_service_health, origin_label
 from .providers import ACTION_LABEL, ACTIONS, REGISTRY, WRITE_ACTIONS, Blocked, Change, Context, Provider
 from .vendors.http import VendorError
 
@@ -101,7 +101,7 @@ def _levels(eff: dict[str, Any], base_dir: pathlib.Path, only: str | None) -> li
     except Exception:  # the plan is still useful without the checkup
         return []
     return [
-        {"name": s["name"], "kind": s["kind"], "tier": s["tier"], "target_level": s["target_level"],
+        {"name": s["name"], "kind": s["kind"], "tier": s["tier"], "origin": s.get("origin") or {"kind": "inline"}, "target_level": s["target_level"],
          "achieved_level": s["achieved_level"], "level_if_verified": s["level_if_verified"]}
         for s in report["services"]
     ]
@@ -136,7 +136,7 @@ def render_text(plan: Plan, head: str) -> str:
             reached = lv["achieved_level"] or "未达到 L0"
             if lv["level_if_verified"] and lv["level_if_verified"] != lv["achieved_level"]:
                 reached += f"（补齐凭据后最高可能 {lv['level_if_verified']}）"
-            lines.append(f"  {lv['name']} [{lv['tier']} · {lv['kind']}] 目标 {lv['target_level']} · 当前 {reached}")
+            lines.append(f"  {lv['name']} [{lv['tier']} · {lv['kind']}] 目标 {lv['target_level']} · 当前 {reached} · 来源：{origin_label(lv.get('origin') or {})}")
         lines.append("  详情：keel-stack doctor")
         lines.append("")
     s = plan.summary()
