@@ -41,3 +41,5 @@ demo_samples:
   P0: |
     upstash_current_storage_bytes 990
     upstash_disk_threshold_bytes 1000
+checklist:                             # manual steps listed in generated/hub/RUNNING.md ({field} = resource field)
+  - 'Create a Developer API key (Console -> Account -> Management API); put the account email and key in the secret files listed under "Secret files" (json_exporter reads them).'

@@ -55,3 +55,5 @@ test_samples:                          # threshold fixtures for tests/upstream_v
     probe_success{tier="standard"} 1
     probe_duration_seconds 3
     probe_ssl_earliest_cert_expiry 864000
+checklist:                             # manual steps listed in generated/hub/RUNNING.md ({field} = resource field)
+  - "Make sure blackbox_exporter can reach every probe URL from where it runs."

@@ -13,16 +13,11 @@ echo "==> Shell syntax checks"
 for f in bin/keel-stack install.sh tests/run.sh tests/install_upstream_tools.sh tests/hub_compose_e2e.sh; do bash -n "$f"; done
 echo "  [PASS] bash -n on bin/keel-stack, install.sh and tests/*.sh"
 
-# 2. Core: stack.yml schema and removed keys, removed commands, check, notify-test, alert-relay base endpoints
+# 2. Core: the CLI (init / validate / build, removed commands), stack.yml schema, alert-relay base endpoints
 python3 tests/test_core.py
 
-# 3. Service health contract / engine, doctor, verify, plan / apply (mocked providers)
+# 3. Service health contract (health.yml / health_sources), read offline by validate and build
 python3 tests/test_health.py
-python3 tests/test_doctor.py
-python3 tests/test_verify.py
-python3 tests/test_plan.py
-python3 tests/test_plan_betterstack.py
-python3 tests/test_keel_e2e.py
 
 # 4. Notification hub: channel conformance, event mappings + relay hub endpoints, build generator
 #    and the seam conformance cases (metric / event / email sources, alert engine API, deploy targets)

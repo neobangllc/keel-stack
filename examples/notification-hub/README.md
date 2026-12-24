@@ -6,12 +6,15 @@ How to use it, step by step (Chinese): [`docs/notification-hub-quickstart.md`](.
 |---|---|
 | [`demo/stack.yml`](demo/stack.yml) | 10-minute local demo. No provider account needed: a fake Supabase serves metrics you `PUT` into alert-relay, and fake Sentry events are sent with curl |
 | [`stack.yml`](stack.yml) | A team (`acme`) with three projects. One Supabase is shared by all three. Also Upstash, Resend, Sentry, Stripe, Better Stack (native), probes and heartbeats. P0 fans out to Feishu + Telegram |
+| `.env.example`, `demo/.env.example` | Every variable each stack.yml references (`keel-stack validate` checks this) |
 | [`mappings/acme-billing.webhook.yml`](mappings/acme-billing.webhook.yml) | The team's own event source: any JSON webhook becomes an alert by adding a file, with no code |
 
 ```bash
+keel-stack init --example team --dir my-team                         # the same starter as stack.yml here (team template)
+keel-stack validate --config examples/notification-hub/demo/stack.yml
 keel-stack build --config examples/notification-hub/demo/stack.yml   # -> examples/notification-hub/demo/generated/hub/
 # keel-stack generates configs only; mount / merge them into your already-deployed components:
-# see docs/notification-hub-run.md, then: keel-stack build --reload && keel-stack doctor
+# then reload and check by hand with the commands in generated/hub/RUNNING.md (docs/notification-hub-run.md)
 ```
 
 CI builds both examples, for both deploy targets, and validates the output with `promtool`, `amtool` and `blackbox_exporter`. The checks are in `tests/upstream_validate.py` and `tests/test_hub.py`.

@@ -1,6 +1,6 @@
 # Service Health Contract (`health.yml`)
 
-The health contract is how a service tells keel-stack what "healthy" means for it, and what the service emits so that keel-stack can verify it. The contract never names a backend. The model behind it is described in the design proposal `docs/service-health-paradigm.md` (PR #6).
+The health contract is how a service tells keel-stack what "healthy" means for it, and what the service emits. The contract never names a backend. The model behind it is described in the design proposal `docs/service-health-paradigm.md` (PR #6).
 
 - **Machine-readable schema:** [`.keel-stack/health.schema.json`](../.keel-stack/health.schema.json) (JSON Schema draft-07). `keel` generates `health.yml` against this schema.
 - **Schema `$id`:** `https://github.com/brizenchi/keel-stack/schemas/health/v1.json`. It stays the same for the whole of major version 1, so `keel` can refer to it by that name. It is an identifier, not a download URL: to fetch the file, pin a release tag, for example `https://raw.githubusercontent.com/brizenchi/keel-stack/v0.4.0/.keel-stack/health.schema.json`.
@@ -27,7 +27,7 @@ health_sources:
 
 - Paths are relative to `stack.yml`. A directory is searched recursively for `health.yml`, `health.yaml`, `*.health.yml` and `*.health.yaml`; hidden directories, `node_modules`, `generated`, `vendor`, `venv`, `dist`, `build`, `target` and `__pycache__` are skipped.
 - Each file found becomes a managed service named by its `service.name`. A `services[]` entry with the same name and no `health_file` adds its inline fields where the file leaves gaps (for example a `runbook` only operations knows). A `services[]` entry with a `health_file` elsewhere wins, and the found file is reported as a duplicate.
-- A problem with one file never blocks the others. These are skipped and listed by `keel-stack plan` and `keel-stack doctor` (and as warnings by `check`):
+- A problem with one file never blocks the others. These are skipped and listed as warnings by `keel-stack validate`:
 
   | Mark | Meaning |
   |---|---|
@@ -36,13 +36,13 @@ health_sources:
   | `❌ 格式错误` | Not valid YAML, or fails the schema |
   | `❌ 重名` | Two files declare the same `service.name`, or `services[]` already points that name at another file |
 
-- `keel-stack plan --fail-on drift` exits 1 while any of these remain, so CI notices a renamed repo or an outdated keel-stack. `plan --json` / `doctor --json` carry them under `sources.issues`.
+- `keel-stack validate --strict` exits 1 while any of these remain, so CI notices a renamed repo or an outdated keel-stack. `validate --json` lists them under `warnings`.
 - **Recommended: check the service repos out side by side in CI** and read their latest `health.yml` directly, so a `keel.yml` change reaches keel-stack on the next run without any copying:
 
   ```yaml
   # .github/workflows/health.yml (operations repo)
   jobs:
-    plan:
+    validate:
       runs-on: ubuntu-latest
       steps:
         - uses: actions/checkout@v4
@@ -51,7 +51,7 @@ health_sources:
           with: { repository: acme/orders-api, path: services/orders-api, token: ${{ secrets.REPOS_READ_TOKEN }} }
         - uses: actions/checkout@v4
           with: { repository: acme/invoice-worker, path: services/invoice-worker, token: ${{ secrets.REPOS_READ_TOKEN }} }
-        - run: keel-stack plan --fail-on drift --config ops/stack.yml   # health_sources: ["../services/*/ops/health.yml"]
+        - run: keel-stack validate --strict --config ops/stack.yml   # health_sources: ["../services/*/ops/health.yml"]
           env:
             SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
             SENTRY_ORG: acme
@@ -114,7 +114,7 @@ service:
 
 ## 3. Capabilities and providers
 
-A service is healthy-by-construction when every capability it needs is covered by *some* service and verified end to end. keel-stack does not care which vendor that is. It only records the choice, checks it (`keel-stack doctor`), proves it works (`keel-stack verify`), and wires it where it can (`keel-stack setup`).
+A service is healthy-by-construction when every capability it needs is covered by *some* service and verified end to end. keel-stack does not care which vendor that is. It only records the choice and checks that the declaration is well formed (`keel-stack validate`). Wiring and checking the providers is done by people (since v0.8.0 no keel-stack command connects to a provider); the notification hub's `generated/hub/RUNNING.md` lists the steps per resource.
 
 | Capability | What it covers | Providers in v1 | Credentials (environment only) |
 |---|---|---|---|
@@ -128,14 +128,13 @@ A service is healthy-by-construction when every capability it needs is covered b
 1. the service's own declaration (in `health.yml` or inline);
 2. stack-wide `providers:` defaults in `stack.yml`;
 3. for `notify` only, `stack.yml` `notify.provider`;
-4. otherwise *undeclared*, which `doctor` reports as missing.
+4. otherwise *undeclared*.
 
-**Provider `keel-stack`.** Since v0.7.0 there is no bundled self-hosted stack. The value means "covered by the notification hub" (probes, heartbeats and Sentry events routed through your own Prometheus / Alertmanager / alert-relay). `doctor --health` reports such a capability as `unverified` and points at the hub's own report (`keel-stack doctor` on a stack.yml with `hub:`; [notification-hub-run.md](notification-hub-run.md)). The value stays valid in `health.yml` schema v1.
+**Provider `keel-stack`.** Since v0.7.0 there is no bundled self-hosted stack. The value means "covered by the notification hub" (probes, heartbeats and Sentry events routed through your own Prometheus / Alertmanager / alert-relay). Projects of the hub are covered by its generated rules and routes ([notification-hub-run.md](notification-hub-run.md)). The value stays valid in `health.yml` schema v1.
 
-**Why Better Stack for uptime.** It is common with startups, the free plan covers 10 monitors and heartbeats, and it has a plain JSON REST API with a bearer token. That makes "is /healthz covered?" a single API call. It also covers the `heartbeat` capability with the same account.
+**Why Better Stack for uptime.** It is common with startups, the free plan covers 10 monitors and heartbeats, and it has a plain JSON REST API with a bearer token. It also covers the `heartbeat` capability with the same account.
 
 **One Sentry project for several services.** Services built from one repository often share a Sentry project (`providers.errors.project`). To tell them apart, set `tag_key` to a tag every event carries, for example `server_name` (Sentry SDKs set it from the host or from an option) or a custom `component` tag. `tag_value` defaults to the service name. Then:
-- doctor checks that events with `tag_key=tag_value` arrived, not just any event in the project;
 - each service gets its own new-issue alert rule, filtered on its tag;
 - alert-relay names the service from that tag (or from the project, when only one service uses it), so the alert goes to that service's route.
 
@@ -144,7 +143,7 @@ providers:
   errors: { provider: sentry, project: nichepop-backend, tag_key: server_name }
 ```
 
-**Sentry to Feishu.** Sentry has no native Feishu integration. `keel-stack setup` configures a Sentry alert rule that sends new issues to `<relay_url>/webhook/sentry`. The keel-stack alert-relay (the image `ghcr.io/brizenchi/keel-stack-relay`, which you run) turns them into Feishu cards using the shared notifier. The relay must therefore be reachable from the internet (`providers.notify.relay_url`). New setups should prefer the notification hub's `/ingest/sentry` (grouping, silences, P0/P1/P2).
+**Sentry to Feishu.** Sentry has no native Feishu integration. Configure a Sentry alert rule that sends new issues to `<relay_url>/webhook/sentry` (or, preferred, an internal integration pointing at the hub's `/ingest/sentry`). The keel-stack alert-relay (the image `ghcr.io/brizenchi/keel-stack-relay`, which you run) turns them into Feishu cards using the shared notifier. The relay must therefore be reachable from the internet (`providers.notify.relay_url`). New setups should prefer the notification hub's `/ingest/sentry` (grouping, silences, P0/P1/P2).
 
 ### Signals for teams that scrape their own metrics
 
@@ -183,7 +182,7 @@ If a route's variable is not set, `ALERT_WEBHOOK_URL` is used. Precedence, highe
 
 ## 5. Onboarding levels
 
-Levels are cumulative sets of capabilities. `level` is the target; `keel-stack doctor` reports the level actually reached, which is the highest level whose capabilities are all connected. What proves a service is alive depends on its `kind`:
+Levels are cumulative sets of capabilities. `level` is the target: the highest level whose capabilities the team commits to connect. What proves a service is alive depends on its `kind`:
 
 | Level | `kind: api` | `kind: worker` / `cron` | Meaning |
 |---|---|---|---|
@@ -220,108 +219,17 @@ A worker or cron job that does declare `probes` gets them checked from L0 as wel
 - Take `service.name` from the same source that configures the OTel SDK `service.name`.
 - Leave `slo` out to accept tier defaults. Only write overrides the team asked for.
 
-## 8. Checkup: `keel-stack doctor`
+## 8–10. Checking and wiring providers (removed from the CLI in v0.8.0)
 
-`keel-stack doctor` reads the declarations and, for every managed service and capability, reports whether it is actually connected. It only **reads** provider APIs; nothing is created or changed.
+Up to v0.7.0 keel-stack had `doctor` (which level each service reaches), `verify` (send a test card / error / incident) and `plan` / `apply` (create Sentry projects and alert rules, Better Stack monitors and heartbeats). Since v0.8.0 the CLI never connects to a provider: it only checks the format (`keel-stack validate`) and generates configuration (`keel-stack build`). The equivalents are manual:
 
-| Status | Meaning |
+| Before | Now |
 |---|---|
-| ✅ `ok` | Connected. Verified via the provider API |
-| 🟡 `partial` | Some of it is connected; the next steps say exactly what is missing |
-| ❌ `missing` | Not connected or not declared |
-| ⚪ `unverified` | Declared, but no credentials to check it (declaration only); the missing environment variables are listed |
-| ➖ `n/a` | Not applicable (for example `heartbeat` with no `heartbeats[]`) |
+| `doctor` (L0–L3 per service) | The per-resource wiring checklist in `generated/hub/RUNNING.md`, and the provider's own UI |
+| `verify` | Test alerts with `curl POST <alertmanager>/api/v2/alerts`, one per severity (RUNNING.md); a Sentry test event from the Sentry UI |
+| `plan` / `apply` (Sentry project, webhook, alert rule; Better Stack monitors, heartbeats) | Create them in the provider UI following the checklist; Sentry → `/ingest/sentry` as in [notification-hub-quickstart.md §3.3](notification-hub-quickstart.md#33-sentry新错误进中枢) |
 
-What gets verified in v1:
-- **`uptime: betterstack`:** every probe URL is covered by an unpaused monitor.
-- **`heartbeat: betterstack`:** every declared heartbeat exists (named as declared, or `keel-stack: <name>` when `apply` created it) and is not paused.
-- **`errors: sentry`:**
-  - the project exists and has an active DSN;
-  - the app has sent at least one event;
-  - the webhooks plugin points at `<relay_url>/webhook/sentry`;
-  - a new-issue alert rule sends to that webhook.
-- **`deploy_markers: sentry`:** the project has at least one release.
-- **`notify: feishu`:** the route's webhook variable is set and is a Feishu bot URL. Actual delivery is checked with `keel-stack verify`.
-- **Not verified automatically:** whether Better Stack's own alerts reach Feishu (reported as a manual check).
-
-Without credentials every provider-backed capability is `unverified`, so the reached level is usually "none". The report then also gives `level_if_verified`: the level the service would reach if every unverified capability turned out connected. It tells "only credentials are missing" apart from "something is really not connected".
-
-```bash
-keel-stack doctor                       # human-readable (Chinese)
-keel-stack doctor --json                # machine-readable
-keel-stack doctor --offline             # declarations only, never call provider APIs
-keel-stack doctor --fail-on missing     # CI gate: exit 1 if a capability required by the target level is missing
-```
-
-## 9. End-to-end proof: `keel-stack verify`
-
-`doctor` checks that things are configured. `verify` proves that alerts actually arrive. Without `--yes` it only prints the plan.
-
-| Capability | What `verify --yes` does | Confirmed automatically | Left for a human |
-|---|---|---|---|
-| `notify: feishu` | Sends a test card via the shared notifier | Feishu accepted it (`code == 0`) | Seeing the card in the group |
-| `errors: sentry` | Sends a unique test error via the DSN (`SENTRY_DSN`, or looked up through the API) | Sentry ingested it (API); the new-issue rule fired and alert-relay delivered it to Feishu (relay `GET /verify/sentry/<event_id>`) | Seeing the card; resolving the test issue in Sentry |
-| `uptime: betterstack` | Checks that the monitors for the probes are `up`; opens a test incident and resolves it after `--hold` seconds | Monitor state; incident created and resolved | That the incident notification reached Feishu (Better Stack escalation policy) |
-
-Without `--yes` the plan is printed even when credentials or settings are missing. Each missing one is listed as ⛔ (what to set before `--yes`), and the dry-run still exits 0. With `--yes`, a missing prerequisite is a failure (exit 1). A service without `probes` has nothing to verify for `uptime`, so that capability is skipped.
-
-```bash
-keel-stack verify                                   # plan only
-keel-stack verify --service billing-api --yes       # send everything
-keel-stack verify --capability errors --yes --json  # one capability, JSON (exit 1 if an automatic step failed)
-```
-
-## 10. Make providers match the YAML: `keel-stack plan` / `keel-stack apply`
-
-These commands work like Terraform, but without a state file:
-- `plan` reads every provider's current state through its API and compares it with `stack.yml` and the `health.yml` files. It lists what is missing, what would be created and what would be changed. It never writes anything.
-- `apply` carries out exactly that plan.
-
-```bash
-keel-stack plan                              # read-only
-keel-stack plan --fail-on drift              # CI gate: exit 1 when changes are pending or a provider could not be read
-keel-stack apply                             # shows the plan, asks "yes", then executes
-keel-stack apply --yes                       # CI / scripts
-keel-stack apply --prune                     # also delete keel-stack-managed resources that are no longer declared
-keel-stack plan --service web --provider sentry --json
-```
-
-Each line of the plan has one of these marks:
-
-| Mark | Meaning |
-|---|---|
-| `+ 新建` / `~ 修改` / `- 删除` | `apply` will create, change or delete this |
-| `🗑 不再声明` | A keel-stack resource that is no longer declared. It is deleted only with `--prune` |
-| `👀 需人工` | Something keel-stack cannot do for you, for example setting `SENTRY_DSN` in the app or creating a Feishu bot. This is not drift |
-| `⛔ 无法确认` / `❔ 待核实` | Credentials or settings are missing, so the provider could not be read; the items it would check are listed |
-| `✓ 已就绪` | Matches the declaration |
-
-**No state file, and a managed-by marker instead.**
-- Every run reads the providers again.
-- What keel-stack creates is marked as managed in whatever way the provider supports. Sentry alert rules and Better Stack monitors / heartbeats are named `keel-stack: ...`. A hand-made monitor on the same URL, or a hand-made heartbeat with the declared name, counts as covered.
-- Only managed resources are ever changed or deleted. Resources made by hand are read and counted (a hand-made rule that already does the job is enough), but never touched.
-- Projects are never deleted.
-
-**Provider plugins.** Each provider is a plugin (`keel_stack/providers/`) that does three things: read the current state, compute the difference, and carry out one change.
-
-| Plugin | Reads | `apply` creates / changes | Reports as manual |
-|---|---|---|---|
-| `sentry` | project, Client Keys, WebHooks plugin, alert rules, tag values, releases | the project (in `providers.errors.team` / `SENTRY_TEAM`); the WebHooks plugin pointing at `<relay_url>/webhook/sentry` (`?token=` when `ALERT_RELAY_WEBHOOK_TOKEN` is set; other URLs kept); one new-issue rule per project, or one per service filtered on `tag_key` | setting `SENTRY_DSN`, sending the service's tag, creating releases |
-| `betterstack` | monitors, heartbeats | a monitor `keel-stack: <service> <probe>` for each probe URL no monitor covers yet (every 180 s for critical / standard, 300 s for best-effort, or `providers.uptime.check_frequency`); a heartbeat `keel-stack: <name>` for each declared heartbeat (period + grace = `max_age`, grace one fifth); unpausing or re-timing monitors / heartbeats keel-stack created | wiring Better Stack's escalation policy to Feishu; copying each heartbeat's ping URL into the app (never printed); a paused hand-made monitor |
-| `feishu` | which webhook each alert route resolves to | nothing: bots can only be created in the Feishu client | a missing or malformed webhook per route |
-
-**Credentials** come from the environment, or from `.env` next to `stack.yml`; they are never written to a file. Each credential has a default variable (`SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, `SENTRY_URL`, `SENTRY_TEAM`, `SENTRY_DSN`, `BETTERSTACK_API_TOKEN`, `FEISHU_SIGN_SECRET`, `ALERT_RELAY_WEBHOOK_TOKEN`). To use other names, reference them in `stack.yml`. Only `${VAR}` (or `${VAR:-default}`) references are accepted there; a literal value is a schema error.
-
-```yaml
-credentials:
-  sentry: { token: "${SENTRY_TOKEN_PROD}", org: "${SENTRY_ORG}" }
-```
-
-The Sentry token needs `project:read`, `project:write`, `org:read`, plus `team:read` to create projects.
-
-**`keel-stack setup sentry-feishu`** still works, but is now an alias: without `--apply` it runs `plan --provider sentry`, and with `--apply` it runs `apply --provider sentry --yes`. It prints a hint to switch.
-
-**`keel-stack doctor`** is the checkup view of the same state: it shows the level each service reaches (L0–L3), and `plan` includes that summary.
+The capabilities, levels and providers above stay part of the contract: they document what each service needs and what the team commits to.
 
 ## 11. Not yet / roadmap
 
@@ -329,8 +237,8 @@ The Sentry token needs `project:read`, `project:write`, `org:read`, plus `team:r
 |---|---|
 | A repository scanner (entry points, health endpoints, Sentry SDK, scheduled jobs) to generate `stack.yml` and `health.yml` | `keel` generates `health.yml` from `keel.yml` (keel PR #4, not released yet; [`examples/keel-e2e/`](../examples/keel-e2e/README.md)); until then write it by hand in the same format |
 | Deploying alert-relay for you (it has to be reachable from Sentry) | Out of scope since v0.7.0: run the published image `ghcr.io/brizenchi/keel-stack-relay:<version>` on your own platform ([notification-hub-run.md](notification-hub-run.md)) |
-| Wiring Better Stack's escalation policy to Feishu | Manual item in the plan; `verify --capability uptime --yes` proves it |
-| Creating Sentry releases | keel's release job registers them ([keel integration](keel-integration.md)); without keel, a manual item in the plan: add `sentry-cli releases` / `getsentry/action-release` to the release job |
+| Wiring Better Stack's escalation policy to Feishu | Manual: Better Stack escalation policy, or the hub's `betterstack` escalation channel |
+| Creating Sentry releases | keel's release job registers them ([keel integration](keel-integration.md)); without keel, add `sentry-cli releases` / `getsentry/action-release` to the release job |
 | Plugins for other providers (Slack, PagerDuty, UptimeRobot, …) | Declaration only |
 
 ## 12. Versions and compatibility
@@ -361,9 +269,9 @@ keel-stack keeps reading the previous major version for at least one minor relea
 
 **Newer keel-stack, older file.** Always read, within the same major version.
 
-**Wrong major version.** A file with `version: 2` (or anything but `1`) is not read. Referenced by `services[].health_file`, it is a config error that names the file and says whether keel-stack is too old for it. Found through `health_sources`, it is skipped and `plan` lists it as `⛔ 版本不匹配` (§1).
+**Wrong major version.** A file with `version: 2` (or anything but `1`) is not read. Referenced by `services[].health_file`, it is a config error that names the file and says whether keel-stack is too old for it. Found through `health_sources`, it is skipped and `validate` lists it as a `version_mismatch` warning (§1).
 
-**Generated files.** A file counts as generated by keel when it has a `generated_by` block with `tool: keel`, or when its leading comment block says `Generated by keel` (or `由 keel 生成`). Either is enough; keel writes both. keel-stack reads a generated file exactly like a hand-written one, without warnings, and `doctor` and `plan` show where each declaration came from:
+**Generated files.** A file counts as generated by keel when it has a `generated_by` block with `tool: keel`, or when its leading comment block says `Generated by keel` (or `由 keel 生成`). Either is enough; keel writes both. keel-stack reads a generated file exactly like a hand-written one, without warnings. The origin of each declaration is recorded as:
 
 | Source | Shown as |
 |---|---|
@@ -371,4 +279,4 @@ keel-stack keeps reading the previous major version for at least one minor relea
 | hand-written health.yml | `来源：手写 health.yml（health/billing-api.health.yml）` |
 | inline in `stack.yml` | `来源：stack.yml 内联声明` |
 
-`doctor --json` and `plan --json` carry the same information as `origin` (`kind`: `generated` / `file` / `inline`, plus `file`, `tool`, `tool_version`, `from`, `schema_version`). Inline `stack.yml` fields can still fill gaps a generated file leaves (§1), so operations can add a field without editing a file that keel would overwrite.
+The health model carries the same information as `origin` (`kind`: `generated` / `file` / `inline`, plus `file`, `tool`, `tool_version`, `from`, `schema_version`). Inline `stack.yml` fields can still fill gaps a generated file leaves (§1), so operations can add a field without editing a file that keel would overwrite.

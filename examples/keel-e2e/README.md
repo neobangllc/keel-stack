@@ -1,4 +1,4 @@
-# 端到端示例：keel.yml → health.yml → plan / apply / verify
+# 端到端示例：keel.yml → health.yml → validate / build
 
 这个示例演示 keel 和 keel-stack 怎么配合：服务团队只改自己仓库里的 `keel.yml`，运维只维护一份 `stack.yml`，中间的 `health.yml` 由 keel 生成。
 
@@ -11,25 +11,17 @@ keel-e2e/
 │   ├── keel.yml
 │   └── ops/health.yml
 └── ops/                     运维仓库
-    └── stack.yml            用哪家服务、告警发到哪里；用 health_sources 一次读入所有 health.yml
+    ├── stack.yml            分级规则和通知方式；用 health_sources 把每个 health.yml 变成中枢的项目
+    └── .env.example         stack.yml 引用的所有变量（真实值放在 .env，不提交）
 ```
 
 > **关于"由 keel 生成"。** 两个 `ops/health.yml` 是用 keel 的生成代码（brizenchi/keel PR #4）从旁边的 `keel.yml` 生成的，没有手改。keel 的这个功能还没发布；发布后在服务仓库运行 `keel sync`，得到的就是同样的文件。`keel.yml` 的字段说明见 keel 的 `docs/service-health.md`。
 
-整个流程和 [keel 对接说明](../../docs/keel-integration.md) 一致。下面从零走到 `verify`。
+整个流程和 [keel 对接说明](../../docs/keel-integration.md) 一致。下面从零走到 `build`。keel-stack 只做格式校验和生成配置，不连接任何服务；接线由人按清单完成。
 
-## 0. 准备账号和凭据（一次性）
+## 0. 要准备的变量
 
-和 [初创团队接入指南第 0 步](../../docs/startup-quickstart.md#0-准备账号一次性约-3-分钟) 一样，需要：
-
-| 环境变量 | 用途 |
-|---|---|
-| `SENTRY_AUTH_TOKEN`、`SENTRY_ORG` | 读写 Sentry（token 权限 `project:read`、`project:write`、`org:read`、`team:read`） |
-| `BETTERSTACK_API_TOKEN` | 读写 Better Stack 的拨测和心跳 |
-| `ALERT_WEBHOOK_P0_PROD`、`ALERT_WEBHOOK_P1_OPS` | 两个飞书群机器人：orders-api 是 critical，告警进 `p0_prod`；invoice-worker 是 standard，进 `p1_ops`。只有一个群就只填 `ALERT_WEBHOOK_URL` |
-| `ALERT_RELAY_WEBHOOK_TOKEN` | 保护 alert-relay 的随机字符串 |
-
-凭据只放在环境变量、`ops/.env` 或 CI secrets 里，不写进任何 YAML。
+`ops/.env.example` 列出了 `ops/stack.yml` 引用的所有变量：飞书群机器人 webhook（`ALERT_WEBHOOK_P0_PROD`、`ALERT_WEBHOOK_P1_OPS`）、保护 alert-relay 的 `ALERT_RELAY_WEBHOOK_TOKEN`，以及校验 Sentry 签名用的 `SENTRY_CLIENT_SECRET`。复制成 `ops/.env` 后填好，交给运行 alert-relay 的环境。真实值不写进任何 YAML。
 
 ## 1. 服务团队：写 keel.yml，生成 health.yml
 
@@ -46,77 +38,36 @@ git add keel.yml ops/health.yml && git commit -m "chore: health contract"
 
 ## 2. 运维：stack.yml 指向所有服务仓库
 
-[`ops/stack.yml`](ops/stack.yml) 只写全公司统一的东西（用 Sentry、Better Stack、飞书，alert-relay 的地址），服务本身的信息一行都不重复：
+[`ops/stack.yml`](ops/stack.yml) 只写分级规则和通知方式（`hub:`），以及共用的 Sentry 资源。服务本身的信息一行都不重复：
 
 ```yaml
 health_sources:
   - ../*/ops/health.yml      # 每个服务仓库都检出在运维仓库旁边
 ```
 
-推荐做法：在运维仓库的 CI 里用 `actions/checkout` 的 `path:` 把各个服务仓库一起检出到相邻目录，直接读它们最新的 `health.yml`，服务改了 `keel.yml` 下次运行就生效，不用复制文件（完整的 workflow 见 [health contract §1](../../docs/health-contract.md#1-where-a-declaration-lives)）。也可以让每个服务的发布流程把生成的 `health.yml` 复制到运维仓库的某个目录，再让 `health_sources` 指向那个目录，但这样容易过期。
+每个找到的 `health.yml` 会变成中枢的一个项目：tier 决定拨测失败报 P0 还是 P1，`probes` 变成拨测目标，`heartbeats` 变成心跳规则。`providers.errors.project` 会作为 Sentry 项目别名；如果几个服务共用同一个 Sentry 项目，validate 会给出警告，请在 `projects.<名字>.aliases` 里指定归属。
 
-## 3. 看计划
+推荐在运维仓库的 CI 里用 `actions/checkout` 的 `path:` 把各服务仓库检出到相邻目录（完整 workflow 见 [health contract §1](../../docs/health-contract.md#1-where-a-declaration-lives)）。
+
+## 3. 校验并生成
 
 ```bash
 cd ops
-keel-stack plan
+keel-stack validate          # 离线格式检查；仓库没检出、格式版本读不了会列为警告，CI 里用 --strict 让它失败
+keel-stack build             # generated/hub/：给你的 Prometheus、Alertmanager、blackbox、alert-relay 用的配置
 ```
 
-计划最上面先列出 health.yml 是从哪里读到的：
+## 4. 人工接线
 
-```
-━━ health.yml 来源（stack.yml health_sources）
-  ✓ 已找到   ../*/ops/health.yml：2 个文件，2 个是生成的（invoice-worker, orders-api）
-```
+打开 `generated/hub/RUNNING.md`，按里面的内容操作：
+- 把文件挂载或合并到已部署的组件，再 reload（curl `/-/reload`）；
+- 按每个资源的清单接好 Sentry（internal integration 的 webhook 指向 `/ingest/sentry`）；
+- 每个后台任务跑完后上报心跳；
+- 每个级别发一条测试告警（curl Alertmanager `/api/v2/alerts`），确认飞书群收到卡片。
 
-如果某个仓库没检出、路径写错，或者文件的格式版本这个 keel-stack 读不了，这里会显示 `❌ 找不到` 或 `⛔ 版本不匹配`。这些文件会被跳过，其他服务照常出计划。
+keel 的发版流程会登记 Sentry release（`deploy_markers: sentry`，也就是 L3），在 Sentry 的 Releases 页面就能看到。
 
-接着是各家服务商要做的事：新建 Sentry 项目 `acme-backend`、每个服务一条按 `server_name` 过滤的告警规则、orders-api 的两个拨测、两个心跳，以及几项需要人工做的事（例如在应用里设置 `SENTRY_DSN`）。最后是体检摘要，每个服务后面都标着 `来源：keel 生成（来自 keel.yml，keel 2.2.0，文件 ../orders-api/ops/health.yml）`。
-
-## 4. 执行
-
-```bash
-keel-stack apply          # 显示计划，输入 yes 才执行；CI 里用 --yes
-```
-
-然后完成计划里标 👀 的几项：
-- 应用里设置 `SENTRY_DSN`，事件带上 `server_name`（值就是服务名）；
-- 后台任务每次成功后请求对应的 Better Stack 心跳 URL；
-- 在 Better Stack 的 escalation policy 里接上飞书；
-- 按 [初创团队接入指南第 4 步](../../docs/startup-quickstart.md#4-跑起-alert-relay约-2-分钟) 跑起 alert-relay。
-
-再跑一次 `keel-stack plan`，应该没有要新建或修改的了。
-
-## 5. keel 发版：登记 Sentry release
-
-keel 的 `release.yml` 发版时会在 Sentry 登记一个 release，名字固定是 `<服务名>@<版本号>`（例如 `orders-api@1.4.2`），应用的 Sentry SDK 也要用同一个 release 名。见 [keel 对接说明第 4 步](../../docs/keel-integration.md#4-keel-registers-a-sentry-release)。
-
-## 6. 体检：看到 L3
-
-```bash
-keel-stack doctor
-```
-
-第一次发版前，两个服务都停在 **L2**，`部署标记 deploy_markers` 显示"Sentry 项目还没有任何 release"。keel 登记 release 之后再看，两个服务都到了 **L3**：
-
-```
-━━ orders-api  [critical · api]  目标 L3 · 当前 L3
-  来源：keel 生成（来自 keel.yml，keel 2.2.0，文件 ../orders-api/ops/health.yml）
-  ✅ 已接好    拨测 uptime                betterstack  2/2 个探针已被 Better Stack 监控覆盖
-  ...
-  ✅ 已接好    部署标记 deploy_markers    sentry       Sentry 已有 release 记录
-```
-
-## 7. 端到端验证
-
-```bash
-keel-stack verify          # 只列出会发什么
-keel-stack verify --yes    # 真的发：测试卡片、测试错误、测试事件
-```
-
-`verify --yes` 会自动确认飞书收到卡片、Sentry 收到测试错误并经 alert-relay 转到飞书、Better Stack 的测试事件开了又关。最后去飞书群看一眼卡片，再在 Sentry 里把测试 issue 标为已解决。
-
-## 8. 发版后检查（keel 负责）
+## 5. 发版后检查（keel 负责）
 
 之后每次发版，keel 的 `post-deploy-verify.yml` 会：
 1. 请求 `/readyz`、`/healthz`，直到返回 2xx；
@@ -127,4 +78,4 @@ keel-stack verify --yes    # 真的发：测试卡片、测试错误、测试事
 
 ## 这个示例怎么被测试
 
-`tests/test_keel_e2e.py` 用模拟的 Sentry、Better Stack 和飞书接口把上面的流程完整跑一遍（plan → apply → doctor 看到 L2 → 模拟 keel 登记 release → doctor 看到 L3 → verify），并检查两个 `health.yml` 和对应的 `keel.yml` 内容一致（名字、类型、地址、`providers` 原样复制、心跳、`sentry_release` → `context.deploy_markers`）。不会调用任何真实服务。
+`tests/test_core.py` 对所有示例运行 `validate` 和 `build`；`tests/test_hub.py` 检查这个示例能从两个 `health.yml` 发现 `orders-api`（critical，带拨测和心跳）和 `invoice-worker`（带心跳）两个项目。不会调用任何真实服务。

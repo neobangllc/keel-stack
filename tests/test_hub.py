@@ -149,6 +149,7 @@ def section_build() -> None:
     # CLI
     td = tempfile.mkdtemp()
     shutil.copy(DEMO, pathlib.Path(td) / "stack.yml")
+    shutil.copy(DEMO.parent / ".env.example", pathlib.Path(td) / ".env.example")
     cfg = str(pathlib.Path(td) / "stack.yml")
     ns = types.SimpleNamespace(config=cfg, out=None, check=False)
     check("cli build writes generated/hub", cli_hub.cmd_build(ns) == 0 and (pathlib.Path(td) / "generated/hub/relay/config.json").is_file())
@@ -158,8 +159,9 @@ def section_build() -> None:
     check("cli build --check: drift -> 1", cli_hub.cmd_build(ns) == 1)
     ns.check = False
     cli_hub.cmd_build(ns)
-    dep = cli_hub.cmd_deploy(types.SimpleNamespace(config=cfg, yes=True))
-    check("deploy on a self-hosted hub explains that keel-stack no longer starts containers (exit 2)", dep == 2)
+    running = (pathlib.Path(td) / "generated/hub/RUNNING.md").read_text()
+    for needle in ("/-/reload", "/api/v2/alerts", "amtool", "/digest/flush", "Wiring checklist"):
+        check(f"RUNNING.md gives the manual equivalent: {needle}", needle in running)
     raw = raw_of(DEMO)
     raw["hub"]["target"] = "compose"
     h = load_hub(raw, DEMO.parent)
@@ -191,6 +193,18 @@ def section_build() -> None:
         shutil.copy(ref, pathlib.Path(td) / "docker-compose.yml")
         proc = subprocess.run(["docker", "compose", "--env-file", ".env", "--profile", "json", "config", "--quiet"], capture_output=True, text=True, cwd=td)
         check("e2e compose passes `docker compose config` next to a built stack", proc.returncode == 0, proc.stderr[:400])
+
+
+def section_keel_e2e() -> None:
+    print("\n[1b] examples/keel-e2e: projects discovered from keel-generated health.yml")
+    path = REPO_ROOT / "examples" / "keel-e2e" / "ops" / "stack.yml"
+    hub, files = build_files(raw_of(path), path.parent)
+    by = {p.name: p for p in hub.projects}
+    check("orders-api and invoice-worker discovered through health_sources", set(by) == {"orders-api", "invoice-worker"} and all(p.source == "health.yml" for p in by.values()), str(by))
+    check("orders-api: critical, probe and heartbeat from health.yml", by["orders-api"].tier == "critical" and by["orders-api"].probes and by["orders-api"].heartbeats)
+    check("a Sentry project shared by both services names neither (warning)", not by["orders-api"].aliases and any("shared by several services" in w for w in hub.warnings))
+    relay = json.loads(files["relay/config.json"])
+    check("heartbeats of both services in the relay config", set(relay["heartbeats"]) == {"orders-outbox-flush", "invoice-worker-loop"})
 
 
 def section_validation() -> None:
@@ -354,53 +368,11 @@ console.log(JSON.stringify(out));
 
 
 def section_engine() -> None:
-    print("\n[6] alert engine contract (Alertmanager API v2): ingest shape, drill, silence")
+    print("\n[6] alert engine contract (Alertmanager API v2): ingest shape")
     m = yaml.safe_load(open(REPO_ROOT / "keel_stack/hub/mappings/sentry.webhook.yml"))
     alert = ingest.build_alert(m, m["examples"][0]["body"], now=1.8e9)
     check("ingested alert has the API v2 postableAlert shape", set(alert) <= {"labels", "annotations", "startsAt", "endsAt", "generatorURL"}
           and all(isinstance(v, str) for v in alert["labels"].values()) and re.match(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$", alert["endsAt"]))
-    silences: list = []
-    alerts: list = []
-    metrics_calls = {"n": 0}
-
-    def am_alerts(h, body):
-        alerts.extend(json.loads(body))
-        return 200, "{}"
-
-    def am_silences(h, body):
-        if h.command == "POST":
-            silences.append(json.loads(body))
-            return 200, '{"silenceID": "abc-123"}'
-        return 200, json.dumps([{"id": "abc-123", "status": {"state": "active"}, "endsAt": "x", "matchers": [{"name": "alertname", "value": "A", "isRegex": False}], "comment": "c", "createdBy": "me"}])
-
-    def relay_metrics(h, body):
-        metrics_calls["n"] += 1
-        n = metrics_calls["n"]
-        return 200, (f'keel_alert_relay_deliveries_total{{route="p0_prod",severity="P0",status="delivered"}} {n}\n'
-                     f'keel_alert_relay_deliveries_total{{route="p1_ops",severity="P1",status="delivered"}} {n}\n')
-
-    mock = Mock({"/api/v2/alerts": am_alerts, "/api/v2/silences": am_silences, "/api/v2/silence/": (200, "{}"), "/metrics": relay_metrics,
-                 "/digest/flush": (200, '{"delivered": true}'), "/digest": lambda h, body: (200, json.dumps({"firing": [{"labels": a["labels"]} for a in alerts]}))})
-    td = tempfile.mkdtemp()
-    shutil.copy(DEMO, pathlib.Path(td) / "stack.yml")
-    ns = types.SimpleNamespace(config=str(pathlib.Path(td) / "stack.yml"), alertmanager_url=mock.url, prometheus_url=mock.url, relay_url=mock.url,
-                               yes=True, severity="P0,P1,P2", flush_digest=True, keep=False, timeout=5.0)
-    code = cli_hub.hub_verify(ns)
-    drills = [a for a in alerts if a["labels"].get("alertname") == "KeelStackDrill"]
-    check("verify --yes: one drill alert per severity, then resolved", code == 0 and sorted({a["labels"]["severity"] for a in drills}) == ["P0", "P1", "P2"] and len(drills) == 6,
-          f"code={code} {len(drills)}")
-    ns.yes = False
-    before = len(alerts)
-    check("verify without --yes sends nothing", cli_hub.hub_verify(ns) == 0 and len(alerts) == before)
-    sa = types.SimpleNamespace(config=ns.config, alertmanager_url=mock.url, prometheus_url=None, relay_url=None, action="add",
-                               matchers=["alertname=SupabaseDiskUsageHigh", "resource=~supabase-.*"], duration="2h", comment="migrating", author="ops")
-    check("silence add -> POST /api/v2/silences with matchers", cli_hub.cmd_silence(sa) == 0 and silences and silences[0]["matchers"][1]["isRegex"] is True)
-    sa.action, sa.matchers = "list", []
-    check("silence list", cli_hub.cmd_silence(sa) == 0)
-    sa.action, sa.id = "expire", "abc-123"
-    check("silence expire -> DELETE /api/v2/silence/<id>", cli_hub.cmd_silence(sa) == 0 and any(r["method"] == "DELETE" for r in mock.requests))
-    dr = types.SimpleNamespace(config=ns.config, alertmanager_url=mock.url, prometheus_url=mock.url, relay_url=mock.url, offline=True, json=True, fail_on=None)
-    check("doctor --offline runs", cli_hub.hub_doctor(dr) == 0)
 
 
 def section_targets() -> None:
@@ -426,35 +398,7 @@ def section_targets() -> None:
           and TOKEN_PLACEHOLDER in b["alertmanager/alertmanager.yml"])
     check("grafana-cloud: Alloy scrapes every job and remote_writes", "prometheus.remote_write" in b["alloy/config.alloy"] and b["alloy/config.alloy"].count("prometheus.scrape") >= 5)
 
-    # grafana-cloud deploy against a mock Mimir
-    mimir = Mock({"/api/prom/config/v1/rules/": (202, ""), "/api/v1/alerts": (201, "")})
-    td = pathlib.Path(tempfile.mkdtemp())
-    r = copy.deepcopy(raw)
-    r["hub"]["target"] = "grafana-cloud"
-    r["hub"]["mappings"] = [str(TEAM.parent / "mappings" / "acme-billing.webhook.yml")]
-    (td / "stack.yml").write_text(yaml.safe_dump(r), encoding="utf-8")
-    env = {"GRAFANA_CLOUD_PROM_URL": f"{mimir.url}/api/prom", "GRAFANA_CLOUD_PROM_USER": "123", "GRAFANA_CLOUD_AM_URL": mimir.url, "GRAFANA_CLOUD_AM_USER": "456",
-           "GRAFANA_CLOUD_API_KEY": "glc_key", "ALERT_RELAY_WEBHOOK_TOKEN": "relay-secret"}
-    old = {k: os.environ.get(k) for k in env}
-    try:
-        cli_hub.cmd_build(types.SimpleNamespace(config=str(td / "stack.yml"), out=None, check=False))
-        code_dry = cli_hub.cmd_deploy(types.SimpleNamespace(config=str(td / "stack.yml"), yes=False))
-        check("grafana-cloud deploy dry-run without credentials: exit 0, nothing sent", code_dry == 0 and not mimir.requests)
-        os.environ.update(env)
-        code = cli_hub.cmd_deploy(types.SimpleNamespace(config=str(td / "stack.yml"), yes=True))
-    finally:
-        for k, v in old.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-    rules_posts = [x for x in mimir.requests if "/config/v1/rules/keel-stack-hub" in x["path"]]
-    am_posts = [x for x in mimir.requests if x["path"] == "/api/v1/alerts"]
-    check("grafana-cloud deploy: uploads every rule group", code == 0 and len(rules_posts) == len(yaml.safe_load(b["prometheus/rules/hub.rules.yml"])["groups"]), f"code={code}")
-    check("grafana-cloud deploy: basic auth with the stack user", rules_posts and rules_posts[0]["headers"].get("Authorization", "").startswith("Basic "))
-    uploaded = yaml.safe_load(am_posts[0]["body"]) if am_posts else {}
-    check("grafana-cloud deploy: Alertmanager config uploaded with the relay token injected", "relay-secret" in str(uploaded.get("alertmanager_config")))
-    check("... but the rendered file still holds only the placeholder", "relay-secret" not in (td / "generated/hub/alertmanager/alertmanager.yml").read_text())
+    check("grafana-cloud: RUNNING.md explains the mimirtool upload and the token placeholder", "mimirtool rules load" in b["RUNNING.md"] and TOKEN_PLACEHOLDER in b["RUNNING.md"])
 
 
 def section_no_vendor_branches() -> None:
@@ -463,7 +407,8 @@ def section_no_vendor_branches() -> None:
 
     # "webhook" is also an input kind; "alertmanager" is a legacy channel alias and a component name
     names = (set(load_modules()) | set(notify.CHANNELS) | set(TARGETS)) - {"webhook", "alertmanager"}
-    core = ["keel_stack/ingest.py", "keel_stack/hub/model.py", "keel_stack/hub/render.py", "keel_stack/hub/build.py", "keel_stack/hub/cli_hub.py"]
+    core = ["keel_stack/ingest.py", "keel_stack/hub/model.py", "keel_stack/hub/render.py", "keel_stack/hub/build.py", "keel_stack/hub/cli_hub.py",
+            "keel_stack/validate.py", "keel_stack/init.py"]
     for rel in core:
         text = (REPO_ROOT / rel).read_text(encoding="utf-8")
         code = "\n".join(l for l in text.splitlines() if not l.strip().startswith("#"))
@@ -471,67 +416,10 @@ def section_no_vendor_branches() -> None:
         check(f"{rel}: no comparisons against provider/channel/target names", not hits, str(hits))
 
 
-def section_reload_and_consistency() -> None:
-    print("\n[9] build --reload and doctor consistency checks (mock components)")
-    import hashlib
-
-    from keel_stack.hub.cli_hub import _norm_am, _route_in_tree, normalize_promql
-
-    check("PromQL normalized: whitespace and matcher order", normalize_promql('x{b="2", a="1"} >= 0.8') == normalize_promql('x{a="1",b="2"}>=0.8'))
-    check("PromQL normalization keeps commas inside quoted values", normalize_promql('x{a=~"p,q",b="1"}') == 'x{a=~"p,q",b="1"}')
-    check("Alertmanager normalization: 24h == 1d, matcher order, continue:false",
-          _norm_am({"matchers": ['b="1"', 'a="2"'], "repeat_interval": "24h", "continue": False}) == _norm_am({"repeat_interval": "1d", "matchers": ['a="2"', 'b="1"']}))
-    check("route found nested under a parent route", _route_in_tree({"receiver": "x"}, {"receiver": "root", "routes": [{"receiver": "p", "routes": [{"receiver": "x"}]}]}))
-    td = pathlib.Path(tempfile.mkdtemp())
-    raw = raw_of(DEMO)
-    (td / "stack.yml").write_text(yaml.safe_dump(raw), encoding="utf-8")
-    (td / ".env").write_text("ALERT_RELAY_WEBHOOK_TOKEN=tok\nALERT_WEBHOOK_P0_PROD=http://x/p0\nALERT_WEBHOOK_P1_OPS=http://x/p1\nALERT_WEBHOOK_P2_DIGEST=http://x/p2\n")
-    cli_hub.cmd_build(types.SimpleNamespace(config=str(td / "stack.yml"), out=None, check=False, reload=False, alertmanager_url=None, prometheus_url=None, relay_url=None))
-    out = td / "generated" / "hub"
-    rules = yaml.safe_load((out / "prometheus/rules/hub.rules.yml").read_text())
-    am_cfg = yaml.safe_load((out / "alertmanager/alertmanager.yml").read_text())
-    prom_cfg = yaml.safe_load((out / "prometheus/prometheus.yml").read_text())
-    sha = hashlib.sha256((out / "relay/config.json").read_bytes()).hexdigest()
-    loaded_rules = {"status": "success", "data": {"groups": [{"name": g["name"], "rules": [{"type": "alerting", "name": r["alert"], "query": r["expr"].replace(" ", "")} for r in g["rules"]]} for g in rules["groups"]]}}
-    am_status = {"config": {"original": yaml.safe_dump({**am_cfg, "route": {"receiver": "default", "routes": [{"matchers": ['team="x"'], "receiver": "other"}, am_cfg["route"]]}})}}
-    state = {"reloads": []}
-
-    def reload_ok(h, body):
-        state["reloads"].append(h.path)
-        return 200, "{}"
-
-    mock = Mock({"/api/v1/rules": (200, json.dumps(loaded_rules)), "/api/v1/status/config": (200, json.dumps({"data": {"yaml": yaml.safe_dump(prom_cfg)}})),
-                 "/api/v1/targets": (200, json.dumps({"data": {"activeTargets": []}})), "/api/v2/status": (200, json.dumps(am_status)), "/-/ready": (200, "ok"),
-                 "/healthz": (200, json.dumps({"status": "ok", "config_sha256": sha})), "/metrics": (200, ""), "/-/reload": reload_ok})
-    ns = types.SimpleNamespace(config=str(td / "stack.yml"), alertmanager_url=mock.url, prometheus_url=mock.url, relay_url=mock.url, offline=False, json=True, fail_on="missing")
-    import contextlib
-    import io
-
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        code = cli_hub.hub_doctor(ns)
-    rep = json.loads(buf.getvalue())
-    cons = {c["component"]: c["ok"] for c in rep.get("consistency") or []}
-    check("doctor: rules loaded, scrape jobs, merged Alertmanager (nested) and relay sha all match", cons == {"prometheus": True, "prometheus scrape": True, "alertmanager": True, "alert-relay": True} and code == 0, json.dumps(rep.get("problems")))
-    (out / "relay/config.json").write_text("{}")
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        code = cli_hub.hub_doctor(ns)
-    rep = json.loads(buf.getvalue())
-    check("doctor: a stale relay config is reported and --fail-on missing exits 1", code == 1 and any(c["component"] == "alert-relay" and c["ok"] is False for c in rep["consistency"]))
-    bns = types.SimpleNamespace(config=str(td / "stack.yml"), out=None, check=False, reload=True, alertmanager_url=mock.url, prometheus_url=mock.url, relay_url=mock.url)
-    code = cli_hub.cmd_build(bns)
-    check("build --reload POSTs /-/reload to Prometheus, Alertmanager and alert-relay", code == 0 and state["reloads"].count("/-/reload") == 3, str(state))
-    state["reloads"].clear()
-    bns.reload = False
-    cli_hub.cmd_build(bns)
-    check("build without --reload never calls /-/reload (opt-in)", not state["reloads"])
-
-
 def main() -> int:
-    section_reload_and_consistency()
     section_no_vendor_branches()
     section_build()
+    section_keel_e2e()
     section_validation()
     section_metric_sources()
     section_event_sources()

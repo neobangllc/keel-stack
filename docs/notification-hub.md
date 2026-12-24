@@ -2,11 +2,11 @@
 
 > **状态：v0.5.0 实现，v0.6.0 起 keel-stack 只生成配置、不运行容器。**
 >
-> - 怎么把生成的配置接到已部署的组件上：[对接已部署的组件（notification-hub-run.md）](notification-hub-run.md)，包括挂载、重载、doctor 一致性检查，以及 Dokploy、Kubernetes、已有 Prometheus 的对接要点。
+> - 怎么把生成的配置接到已部署的组件上：[对接已部署的组件（notification-hub-run.md）](notification-hub-run.md)，包括挂载、重载、人工检查清单，以及 Dokploy、Kubernetes、已有 Prometheus 的对接要点。
 > - 怎么用：[上手指南（notification-hub-quickstart.md）](notification-hub-quickstart.md)。其中有 10 分钟本地演示、真实服务接入、常用操作、排障，以及 `stack.yml` 字段参考。
 > - 示例：[`examples/notification-hub/`](../examples/notification-hub/README.md)。
 > - 本文讲设计、已定的决定（[§17](#17-决定可覆盖)，都可以覆盖）和接口约定（[§18](#18-接口一览)）。
-> - v0.4.0 的 `plan` / `apply` / `doctor` / `health.yml` 保持兼容，它们在新定位下的角色见 [§13](#13-v040-现有功能的新角色)。
+> - **v0.8.0 起 CLI 只有 `init`、`validate`、`build` 三个命令**，不连接任何服务商或组件。重载、测试告警、静默、上传、接线都由人操作，`generated/hub/RUNNING.md` 给出现成的命令和清单。`health.yml` 保持兼容，见 [§13](#13-v040-现有功能的新角色)。
 
 ## 目录
 
@@ -21,7 +21,7 @@
 9. [团队级 stack.yml](#9-团队级-stackyml)
 10. [两种部署，同一套配置](#10-两种部署同一套配置)
 11. [命令与生成结果](#11-命令与生成结果)
-12. [doctor、演练、静默、汇总](#12-doctor演练静默汇总)
+12. [人工操作：检查、演练、静默、汇总](#12-人工操作检查演练静默汇总)
 13. [v0.4.0 现有功能的新角色](#13-v040-现有功能的新角色)
 14. [改动频率](#14-改动频率)
 15. [不做什么](#15-不做什么)
@@ -60,7 +60,7 @@ keel-stack 自己只做两件事：
 
 | 服务商的通知能力 | 怎么处理 | `stack.yml` 写法 |
 |---|---|---|
-| 自带通知，能发到团队用的渠道（例如团队用 Slack，而 Better Stack 支持 Slack），并且能设阈值 | **用服务商自带的。** 中枢只记录"已覆盖"，doctor 里显示为已接入 | `delivery: native` |
+| 自带通知，能发到团队用的渠道（例如团队用 Slack，而 Better Stack 支持 Slack），并且能设阈值 | **用服务商自带的。** 中枢只记录"已覆盖"，RUNNING.md 的接线清单里列为服务商自带通知 | `delivery: native` |
 | 自带通知，但到不了飞书（Sentry、Better Stack、Supabase 都没有飞书集成） | 服务商的 Webhook 进接入层，转换后进 Alertmanager | `push: [webhook]` |
 | 只发邮件 | 邮件进接入层（[§6.4](#64-邮件接入)），按发件人和标题关键词匹配 | `push: [email]` |
 | 有数值、没有阈值告警（磁盘、额度、证书剩余天数） | 采集数值，由 Prometheus 规则判断 | `pull: { ... }` |
@@ -207,7 +207,7 @@ flowchart LR
   - 同一个数值信号，P0 抑制 P1 和 P2，P1 抑制 P2（只在拉取的指标之间生效：两个事件即使同名也是不同的事，比如两个 Sentry issue，不会互相抑制）；
   - 拉取的指标抑制同名同资源的推送事件；
   - 拨测失败时，抑制同一地址的"响应慢"告警。
-- 静默用 Alertmanager 自带的功能，或者 `keel-stack silence`。
+- 静默用 Alertmanager 自带的功能：`amtool silence add` 或 Alertmanager UI。
 
 ### 7.2 P0 升级
 
@@ -224,7 +224,7 @@ flowchart LR
 |---|---|---|
 | 做法 | Alertmanager 把 P2 发给 relay，relay 缓冲起来（写进 `state_file`，重启不丢），每天在 `digest.at`（`hub.timezone` 时区）发一张汇总卡片。卡片列出还在触发的告警，以及上次汇总以来已恢复的条数 | 由 Alertmanager 的 P2 路由完成：`group_by [severity]`，`group_interval 24h` |
 | 发送时刻 | 固定 | 不固定，取决于第一条 P2 什么时候出现 |
-| 手动发送 | `keel-stack digest flush`（`POST /digest/flush`） | 不支持 |
+| 手动发送 | `curl -XPOST <relay>/digest/flush`（带 relay token） | 不支持 |
 | 状态 | relay 的状态文件，放在数据卷里 | 只在 Alertmanager 里 |
 
 ### 7.4 relay 端点与渠道
@@ -289,10 +289,10 @@ keel-stack 只生成配置（v0.6.0 起），用什么方式运行见 [怎么运
 | | `hub.target: self-hosted`（一等支持） | `hub.target: grafana-cloud` |
 |---|---|---|
 | 你要运行什么 | Prometheus、Alertmanager、blackbox、json_exporter、alert-relay（也可以合并进已有的 Prometheus 和 Alertmanager） | Alloy（抓取后用 remote_write 写入）、blackbox、json_exporter、alert-relay |
-| 规则和路由 | 生成的 `rules/*.yml` 和 `alertmanager.yml`，由你挂载或合并 | **相同的文件**，由 `keel-stack deploy --yes` 通过 Mimir HTTP API 上传（每个规则组 POST 到 `/config/v1/rules/keel-stack-hub`，Alertmanager 配置 POST 到 `/api/v1/alerts`；需核实）。这一步只同步配置，不启动容器 |
+| 规则和路由 | 生成的 `rules/*.yml` 和 `alertmanager.yml`，由你挂载或合并 | **相同的文件**，由你用 `mimirtool rules load` / `mimirtool alertmanager load` 上传（命令在 RUNNING.md） |
 | relay 的可达性 | 接入端点要能从公网访问 | 必须能从公网访问：Grafana Cloud 的 Alertmanager 要调用 `hub.public_url` |
 | relay token | Alertmanager 从 `secrets_dir/relay_token` 读取 | 只在上传时写进配置，生成的文件里只有占位符 |
-| `keel-stack deploy` | 只提示去看运行文档（退出码 2） | 上传规则和 Alertmanager 配置 |
+| 上传 / 重载 | 人工：curl `/-/reload` | 人工：mimirtool |
 
 两种部署的差别只在部署目标层（`keel_stack/hub/targets/`），规则、路由、映射文件和 relay 配置都相同，测试会检查这一点。
 
@@ -301,12 +301,9 @@ alert-relay 以镜像发布：`ghcr.io/brizenchi/keel-stack-relay:<版本>`（am
 ## 11. 命令与生成结果
 
 ```bash
-keel-stack build [--check]      # stack.yml -> generated/hub/（确定性；--check 在 CI 里发现漂移）
-keel-stack deploy [--yes]       # grafana-cloud: 上传规则和 Alertmanager 配置；self-hosted: 只提示去看运行文档
-keel-stack doctor               # 有 hub: 块时显示中枢报告；--health 仍然是 v0.4 的服务体检
-keel-stack verify [--yes]       # 有 hub: 块时做各级出口演练；--health 仍然是 v0.4 的 verify
-keel-stack silence add|list|expire
-keel-stack digest show|flush
+keel-stack init [--example minimal|team]   # 起步用的 stack.yml（带注释）和 .env.example；已存在的文件不覆盖
+keel-stack validate [--json] [--strict]    # 离线格式检查
+keel-stack build [--check]                 # 先 validate，再写 generated/hub/（确定性；--check 在 CI 里发现漂移）
 ```
 
 `generated/hub/` 的内容（gitignore 掉，不要手改），只有各组件的原生配置：
@@ -324,30 +321,28 @@ keel-stack digest show|flush
 | `.env.example` | relay 需要的所有环境变量名 |
 | `RUNNING.md` | 本次 build 要用的镜像版本、挂载、地址（`hub.endpoints`）和密钥文件清单 |
 
-v0.6.0 起不再生成 `docker-compose.yml` 和 `alert-relay-src/`。v0.7.0 起，keel-stack 也不再提供参考 Compose：它只接入你已部署的组件。`build --reload` 可以显式触发重载，`doctor` 会检查运行中的组件是否用了这份配置（[对接已部署的组件 §3–§4](notification-hub-run.md#3-让配置生效重载)）。
+v0.6.0 起不再生成 `docker-compose.yml` 和 `alert-relay-src/`。v0.7.0 起，keel-stack 也不再提供参考 Compose。v0.8.0 起，CLI 不连接任何组件：重载和检查都由人按 RUNNING.md 操作（[对接已部署的组件 §3–§4](notification-hub-run.md#3-让配置生效重载)）。
 
-## 12. doctor、演练、静默、汇总
+## 12. 人工操作：检查、演练、静默、汇总
 
-- **`doctor`** 只回答两个问题：
-  1. 每一级告警有没有能用的出口？会按渠道接口检查每个渠道的配置和环境变量。
-  2. 哪些项目或服务商的通知还没接进来？会看拉取的抓取状态（Prometheus targets）、推送收到过几次（relay 计数），或者是否标记为服务商自带通知。
+v0.8.0 起这些都不是 keel-stack 命令。每次 build 生成的 `RUNNING.md` 都给出现成的做法：
 
-  在线检查还会看 Prometheus、Alertmanager、relay 是否在线。`--offline` 只看配置，`--fail-on missing` 有问题时退出码为 1。
-- **`verify --yes`** 每级发一条 `KeelStackDrill` 测试告警到 Alertmanager，确认 relay 送达了对应的路由，然后自动恢复。P2 在 relay 模式下检查汇总缓冲，`--flush-digest` 会立即发送汇总。
-- **`silence`** 调用 Alertmanager API v2 增加、列出、取消静默。
-- **`digest`** 查看 P2 缓冲，或立即发送汇总。
-- 只有需要拉数值的服务商才要只读凭据（[§5](#5-数值类exporter--prometheus-规则)）。
+- **检查有没有接好**：Prometheus 的 `/targets` 和 `/rules`，Alertmanager 的 Status 页，relay `/healthz` 返回的 `config_sha256` 和 `sha256sum relay/config.json` 比对，再加上每个资源和项目的接线清单（清单内容来自服务商模块的 `checklist` 字段）。
+- **演练**：每个级别 `curl POST <alertmanager>/api/v2/alerts` 一条测试告警。
+- **静默**：`amtool silence add|query|expire`，或者用 Alertmanager UI。
+- **P2 汇总**：`curl <relay>/digest` 查看缓冲，`curl -XPOST <relay>/digest/flush` 立即发送。这两个是 relay 服务自己的端点，一直保留。
+- 只有需要拉数值的服务商才需要只读凭据（[§5](#5-数值类exporter--prometheus-规则)），而且凭据只放在你的环境里。
 
 ## 13. v0.4.0 现有功能的新角色
 
 | 现有功能 | 新定位下的角色 | 兼容性 |
 |---|---|---|
 | `health.yml`（schema 1.1，由 keel 生成） | 通过 `health_sources` 自动发现项目，作为补充：读取 tier、探测地址和心跳 | 不变，keel 不需要改 |
-| `stack.yml` 的 `providers:`、`services:`、`health_sources` | 继续有效。没有 `hub:` 块时，一切照旧 | 不变 |
-| `plan` / `apply`（Sentry、Better Stack） | **冻结**：保留为可选的接线助手，不再增加服务商（[§17 决定 11](#17-决定可覆盖)） | 不变 |
-| `doctor`、`verify` | 有 `hub:` 块时，默认显示中枢报告、做各级出口演练；加 `--health` 就是原来的 L0–L3 体检和 verify | 没有 `hub:` 块时完全不变 |
+| `stack.yml` 的 `providers:`、`services:`、`health_sources` | 继续有效，作为声明由 `validate` 检查；`health_sources` 还会把服务变成中枢的项目 | 不变 |
+| `plan` / `apply`（Sentry、Better Stack） | **v0.8.0 删除**：改为按 RUNNING.md 的接线清单在服务商界面里操作 | 命令打印一行提示，退出码 2 |
+| `doctor`、`verify`、`silence`、`digest`、`deploy`、`notify-test` | **v0.8.0 删除**：改为 [§12](#12-人工操作检查演练静默汇总) 的人工做法 | 命令打印一行提示，退出码 2 |
 | alert-relay `/webhook/alertmanager`、`/webhook/grafana` | 就是中枢的出口 | 不变 |
-| alert-relay `/webhook/sentry` | 弃用，会打日志，保留到下一个小版本 | 行为不变 |
+| alert-relay `/webhook/sentry` | 弃用，会打日志；只按 Sentry level 定级。推荐使用 `/ingest/sentry` | 行为不变 |
 | `sync` / `up` 和自建可观测栈（presets、6 个槽位） | **v0.7.0 删除**：keel-stack 只接入已部署的组件 | 旧命令给出迁移提示后退出（退出码 2） |
 | Contracts A / B / C（与 keel 的约定） | 不受影响 | 不变 |
 
@@ -373,9 +368,10 @@ v0.6.0 起不再生成 `docker-compose.yml` 和 `alert-relay-src/`。v0.7.0 起�
 
 | 测试 | 覆盖内容 |
 |---|---|
+| `tests/test_core.py` | 三个命令（init 的两个模板都能通过 validate 和 build、不覆盖已有文件；validate 能发现各类格式错误；被删命令的退出码和提示）；所有示例都能 validate 和 build；relay 的基础端点 |
 | `tests/test_channels.py` | 每个注册的渠道都要过：配置检查、触发和恢复两种卡片、超长截断、请求体里没有凭据、回执判断、429 重试 |
 | `tests/test_relay_hub.py` | 接入引擎；每个内置映射文件的 `examples`；relay 的接入、多渠道发送、P2 缓冲（含重启后恢复、手动发送、定时）、心跳、Watchdog、token、弃用的 Sentry 路径 |
-| `tests/test_hub.py` | build 的确定性、生成文件里没有凭据、只生成原生配置；镜像版本一致；配置校验；数值来源、事件来源、邮件来源（HTTP、RFC 822、IMAP、用 node 跑生成的 Worker）、告警引擎 API（演练和静默）、部署目标（共用文件相同、Grafana Cloud 上传到模拟的 Mimir）的一致性测试；核心代码里不出现服务商、渠道、部署目标名字的分支 |
+| `tests/test_hub.py` | build 的确定性、生成文件里没有凭据、只生成原生配置；镜像版本一致；配置校验；数值来源、事件来源、邮件来源（HTTP、RFC 822、IMAP、用 node 跑生成的 Worker）、告警引擎 API（接入告警的格式）、部署目标（共用文件相同、RUNNING.md 给出人工步骤）的一致性测试；核心代码里不出现服务商、渠道、部署目标名字的分支 |
 | `tests/upstream_validate.py` | 用两种部署目标构建示例，再用 promtool、amtool、blackbox_exporter 校验生成结果；为每个服务商模块生成 promtool 单元测试，验证 P0/P1/P2 阈值按声明触发 |
 
 ## 17. 决定（可覆盖）
@@ -393,8 +389,8 @@ v0.6.0 起不再生成 `docker-compose.yml` 和 `alert-relay-src/`。v0.7.0 起�
 | 7 | 时序库 | Prometheus（兼容范围见 [§18.4](#184-告警引擎)） | — |
 | 8 | 默认阈值 | 磁盘 80/95%；拨测失败：critical 项目 3 分钟报 P0，其他 5 分钟报 P1；响应慢：超过 2 秒报 P2；证书剩余 14/7/2 天分别报 P2/P1/P0；心跳超过 `max_age` 报 P1 | `resources.*.pull`、`hub.probe_signals` |
 | 9 | "#112" 是什么 | 是 bot 内部的事项编号，需求是 relay 支持 Slack、Telegram、Discord（加上已有的飞书） | — |
-| 10 | Sentry 走哪条路 | 新配置默认走 `/ingest/sentry`，经过 Alertmanager。旧的 `/webhook/sentry` 保留到下一个小版本，并打弃用日志 | — |
-| 11 | `plan` / `apply` | 冻结：保留为可选的接线助手，不再增加服务商 | — |
+| 10 | Sentry 走哪条路 | 新配置默认走 `/ingest/sentry`，经过 Alertmanager。旧的 `/webhook/sentry` 仍然可用，打弃用日志，只按 Sentry level 定级 | — |
+| 11 | `plan` / `apply` 等连接外部的命令 | v0.8.0 删除：CLI 只做格式校验和生成配置（owner 决定），其余由人操作 | — |
 | 12 | 部署方式 | 自建是一等支持。Grafana Cloud 也已实现并支持自动上传，但上传接口还需要在真实 stack 上核实。**keel-stack 只接入已部署的组件**：不生成 Compose，不启动任何容器（v0.6.0），也不提供参考部署文件（v0.7.0）；relay 以 `ghcr.io/brizenchi/keel-stack-relay` 镜像发布 | `hub.target`；对接方式见 [对接已部署的组件](notification-hub-run.md) |
 | 13 | Email Worker 代码 | 由 keel-stack 生成和维护 | — |
 | 14 | 项目以哪里为准 | 以团队 `stack.yml` 的 `projects` 为准。`health_sources` 自动发现是可选的补充，会读取 tier | `hub.discover_projects: false` |
@@ -468,7 +464,7 @@ v0.6.0 起不再生成 `docker-compose.yml` 和 `alert-relay-src/`。v0.7.0 起�
 ### 18.5 通知渠道 provider
 
 - **约定：** 继承 `keel_stack.notify.Channel`，实现四个方法：
-  - `config_errors(entry, env) -> [问题]`：检查路由条目和环境变量，`doctor` 用它；
+  - `config_errors(entry, env) -> [问题]`：检查路由条目是否写齐了这个渠道需要的设置，`validate` 用它；
   - `target(entry, env) -> Target`：返回目标 URL，以及 chat_id、签名密钥、routing key；
   - `render(card, target) -> payload`：把一个告警组（`Card`：标题、正文、级别、状态、颜色、链接、@ 列表）渲染成这个渠道的 JSON；
   - `receipt(status, body) -> (ok, retryable, detail)`：判断是否送达、是否可以重试。
@@ -484,15 +480,15 @@ v0.6.0 起不再生成 `docker-compose.yml` 和 `alert-relay-src/`。v0.7.0 起�
   - `config_errors(hub)`；
   - `relay_endpoint(hub)`：Alertmanager 怎么访问 relay；
   - `ingest_alertmanager_url(hub)`：relay 把接入的告警发到哪里；
-  - `api(hub, env)`：doctor、verify、silence 访问哪些 API；
+  - `manual_steps(hub)`：RUNNING.md 里怎么把配置应用到这个目标（self-hosted 用 curl 重载，Grafana Cloud 用 mimirtool 上传）；
   - `components(hub)`：要运行的抓取或评估组件（写进 `RUNNING.md`）；
   - `render(hub, common)`：只生成这个目标特有的文件（抓取配置）；
-  - `deploy(hub, out_dir, yes)`：只能同步配置（`uploads = True` 的目标），不能启动容器。
+  - 目标只生成配置，不部署、不上传、不连接任何东西。
 
   规则、Alertmanager 配置、relay 配置和映射文件由共用层生成，部署目标不能改。
 - **内置：** `self-hosted`、`grafana-cloud`。
 - **怎么新增：** 写一个子类，在 `keel_stack/hub/targets/__init__.py` 里调用 `register_target()`。
-- **要过的测试：** `tests/test_hub.py` 第 7 部分：每个部署目标都能构建，且只生成原生配置（没有 Compose，没有 relay 源码）；所有目标的规则、relay 配置、Alertmanager 路由和抑制规则都相同；`deploy` 的 dry-run 不发出任何请求；上传类目标要用模拟服务验证，并且凭据只在内存里用。
+- **要过的测试：** `tests/test_hub.py` 第 7 部分：每个部署目标都能构建，且只生成原生配置（没有 Compose，没有 relay 源码）；所有目标的规则、relay 配置、Alertmanager 路由和抑制规则都相同；RUNNING.md 给出这个目标的人工步骤。
 
 ## 19. 需核实
 
@@ -505,7 +501,7 @@ v0.6.0 起不再生成 `docker-compose.yml` 和 `alert-relay-src/`。v0.7.0 起�
 | Supabase 自动扩容的触发比例 | 没有用到；默认阈值 95% → P0 | 看 Supabase 的定价和文档 |
 | Upstash 字段 | stats 的 `current_storage`、database 的 `db_disk_threshold`（取自官方 OpenAPI） | 用真实账号 curl 一次 |
 | Resend 字段 | `GET /usage` 的 `emails.monthly.used` 和 `emails.monthly.limit` | 同上 |
-| Grafana Cloud 上传接口 | `POST {prom}/config/v1/rules/{ns}`、`POST {am}/api/v1/alerts`；relay 接入用 `{am}/alertmanager/api/v2/alerts` | 用一个免费 stack 跑一次 `deploy --yes`；失败时用 mimirtool 手动上传（见上手指南 §3.8） |
+| Grafana Cloud | mimirtool 上传规则和 Alertmanager 配置；relay 接入用 `{am}/alertmanager/api/v2/alerts` | 用一个免费 stack 跑一次 RUNNING.md 里的 mimirtool 命令 |
 | Better Stack Incoming webhook | 用 `incident.id` 作为 Alert ID，`incident.status` 包含 `resolved` 时恢复 | 在 Better Stack 界面里配置并测试 |
 | Sentry issue webhook 的字段 | `data.issue.{id,title,level,culprit,web_url,project.slug}`；签名头 `Sentry-Hook-Signature` | 在 Sentry 的 internal integration 上看一次真实 payload |
 | json-exporter 镜像标签 | `prometheuscommunity/json-exporter:v0.7.0` | 拉取镜像试一次 |

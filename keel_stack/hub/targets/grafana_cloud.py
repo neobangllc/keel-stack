@@ -1,32 +1,23 @@
 """Grafana Cloud target: Grafana Cloud hosts Prometheus (Mimir) and Alertmanager.
 
-You run Alloy (scraping, remote_write), the exporters and alert-relay yourself
-(docs/notification-hub-run.md); keel-stack does not start them. The rules and the
-Alertmanager config are the same files as self-hosted; `keel-stack deploy --yes` only
-uploads them through the Mimir HTTP API (configuration sync, not a container deploy):
-  POST $GRAFANA_CLOUD_PROM_URL/config/v1/rules/<namespace>   (one rule group per request)
-  POST $GRAFANA_CLOUD_AM_URL/api/v1/alerts                   (Alertmanager configuration)
-The relay token is put into the uploaded Alertmanager config in memory only; the rendered
-file keeps a placeholder. Endpoint paths follow the Mimir HTTP API (需核实 on Grafana Cloud).
+You run Alloy (scraping, remote_write), the exporters and alert-relay. The rules and the
+Alertmanager config are the same files as self-hosted; upload them yourself with mimirtool or
+cortextool (docs/notification-hub-run.md §6). The rendered Alertmanager config carries the
+placeholder __ALERT_RELAY_WEBHOOK_TOKEN__ where the relay token goes: replace it in a temporary
+copy at upload time, never in generated/.
 """
 from __future__ import annotations
 
-import base64
 import json
-import pathlib
 import re
-import urllib.error
-import urllib.request
 from typing import Any
 
-import yaml
 
 from ..render import HEADER, Rendered, ScrapeJob
 from .base import Target
 
 TOKEN_PLACEHOLDER = "__ALERT_RELAY_WEBHOOK_TOKEN__"
 RULES_NAMESPACE = "keel-stack-hub"
-REQUIRED_ENV = ("GRAFANA_CLOUD_PROM_URL", "GRAFANA_CLOUD_PROM_USER", "GRAFANA_CLOUD_AM_URL", "GRAFANA_CLOUD_AM_USER", "GRAFANA_CLOUD_API_KEY")
 
 
 def _ident(s: str) -> str:
@@ -94,7 +85,6 @@ def alloy_config(hub: Any, common: Rendered) -> str:
 
 class GrafanaCloudTarget(Target):
     name = "grafana-cloud"
-    uploads = True
 
     def config_errors(self, hub: Any) -> list[str]:
         if not hub.public_url:
@@ -104,68 +94,21 @@ class GrafanaCloudTarget(Target):
     def relay_endpoint(self, hub: Any) -> tuple[str, dict[str, Any]]:
         return hub.public_url, {"authorization": {"type": "Bearer", "credentials": TOKEN_PLACEHOLDER}}
 
-    def api(self, hub: Any, env: Any) -> dict[str, Any]:
-        headers = {}
-        if env.env_value("GRAFANA_CLOUD_AM_USER"):
-            tok = base64.b64encode(f"{env.env_value('GRAFANA_CLOUD_AM_USER')}:{env.env_value('GRAFANA_CLOUD_API_KEY')}".encode()).decode()
-            headers = {"Authorization": f"Basic {tok}"}
-        # Prometheus targets are not exposed by Grafana Cloud: doctor checks Alloy's scrape status there instead.
-        return {"alertmanager": env.env_value("GRAFANA_CLOUD_AM_URL").rstrip("/") + "/alertmanager", "alertmanager_headers": headers,
-                "alertmanager_ready": "/api/v2/status", "prometheus": "", "reloadable": False}
-
     def ingest_alertmanager_url(self, hub: Any) -> str:
         return ""  # the relay reads ALERTMANAGER_URL (set in Compose from GRAFANA_CLOUD_AM_URL)
 
     def components(self, hub: Any) -> list[tuple[str, str, str]]:
         return [("Grafana Alloy", "alloy", "alloy/config.alloy -> /etc/alloy/config.alloy; env GRAFANA_CLOUD_PROM_URL, GRAFANA_CLOUD_PROM_USER, GRAFANA_CLOUD_API_KEY")]
 
+    def manual_steps(self, hub: Any) -> list[str]:
+        return ["## Upload to Grafana Cloud", "",
+                f"Replace {TOKEN_PLACEHOLDER} with the relay token in a temporary copy of alertmanager.yml (never in generated/), then:", "", "```bash",
+                f"mimirtool rules load --address=$GRAFANA_CLOUD_PROM_URL --id=$GRAFANA_CLOUD_PROM_USER --key=$GRAFANA_CLOUD_API_KEY --namespace={RULES_NAMESPACE} prometheus/rules/hub.rules.yml",
+                "mimirtool alertmanager load --address=$GRAFANA_CLOUD_AM_URL --id=$GRAFANA_CLOUD_AM_USER --key=$GRAFANA_CLOUD_API_KEY /tmp/alertmanager.yml",
+                "rm /tmp/alertmanager.yml", "```", "",
+                "cortextool accepts the same arguments. Restart Alloy after alloy/config.alloy changes, and reload the relay as for self-hosted.", ""]
+
     def render(self, hub: Any, common: Rendered) -> dict[str, str]:
         return {"alloy/config.alloy": alloy_config(hub, common)}
 
     # --- deploy: upload rules and Alertmanager config ---
-    def deploy(self, hub: Any, out_dir: pathlib.Path, yes: bool) -> int:
-        from ...credentials import Credentials
-
-        env = Credentials(None, hub.base_dir)
-        missing = [k for k in REQUIRED_ENV if not env.env_value(k)]
-        token = env.env_value(hub.relay_token_env)
-        if not token:
-            missing.append(hub.relay_token_env)
-        rules = yaml.safe_load((out_dir / "prometheus/rules/hub.rules.yml").read_text(encoding="utf-8"))
-        am_text = (out_dir / "alertmanager/alertmanager.yml").read_text(encoding="utf-8")
-        groups = rules.get("groups") or []
-        prom = env.env_value("GRAFANA_CLOUD_PROM_URL").rstrip("/")
-        am = env.env_value("GRAFANA_CLOUD_AM_URL").rstrip("/")
-        print(f"plan: upload {len(groups)} rule group(s) to {prom or '$GRAFANA_CLOUD_PROM_URL'}/config/v1/rules/{RULES_NAMESPACE}")
-        print(f"plan: upload Alertmanager config to {am or '$GRAFANA_CLOUD_AM_URL'}/api/v1/alerts (relay {hub.public_url})")
-        print("note: run Alloy, the exporters and alert-relay yourself (docs/notification-hub-run.md); deploy only uploads configuration")
-        if missing:
-            print("missing environment variables: " + ", ".join(missing))
-            return 0 if not yes else 1
-        if not yes:
-            print("dry-run: add --yes to upload")
-            return 0
-        failed = 0
-        for g in groups:
-            code, body = _post(f"{prom}/config/v1/rules/{RULES_NAMESPACE}", yaml.safe_dump(g, sort_keys=False).encode(), env.env_value("GRAFANA_CLOUD_PROM_USER"), env.env_value("GRAFANA_CLOUD_API_KEY"))
-            ok = 200 <= code < 300
-            failed += 0 if ok else 1
-            print(f"  {'✓' if ok else '✗'} rule group {g['name']}: HTTP {code} {body[:120] if not ok else ''}")
-        am_payload = yaml.safe_dump({"alertmanager_config": am_text.replace(TOKEN_PLACEHOLDER, token), "template_files": {}}, sort_keys=False).encode()
-        code, body = _post(f"{am}/api/v1/alerts", am_payload, env.env_value("GRAFANA_CLOUD_AM_USER"), env.env_value("GRAFANA_CLOUD_API_KEY"))
-        ok = 200 <= code < 300
-        failed += 0 if ok else 1
-        print(f"  {'✓' if ok else '✗'} Alertmanager config: HTTP {code} {body[:120] if not ok else ''}")
-        return 1 if failed else 0
-
-
-def _post(url: str, data: bytes, user: str, password: str) -> tuple[int, str]:
-    auth = base64.b64encode(f"{user}:{password}".encode()).decode()
-    req = urllib.request.Request(url, data=data, method="POST", headers={"Content-Type": "application/yaml", "Authorization": f"Basic {auth}", "User-Agent": "keel-stack-deploy/1"})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return r.getcode(), r.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        return e.code, e.read().decode("utf-8", "replace")
-    except Exception as exc:
-        return 0, str(exc)

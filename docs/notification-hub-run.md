@@ -1,6 +1,6 @@
 # 对接已部署的组件
 
-keel-stack 只负责**接入你已经部署好的服务**，不提供、不生成也不运行任何部署文件（Docker Compose、Kubernetes 清单等）。这份文档说明：已经跑起来的 Prometheus、Alertmanager、exporter 和 alert-relay，怎样用 keel-stack 生成的配置接起来，怎样让配置生效，以及怎样检查它们是否接好。
+keel-stack 只负责**格式校验和生成配置**。它不提供、不生成、也不运行任何部署文件（Docker Compose、Kubernetes 清单等），也不连接任何组件或服务商（v0.8.0 起）。这份文档说明：已经跑起来的 Prometheus、Alertmanager、exporter 和 alert-relay，怎样用 keel-stack 生成的配置接起来，怎样让配置生效，以及怎样检查它们是否接好。
 
 ## 0. 前提
 
@@ -19,7 +19,7 @@ keel-stack 只负责**接入你已经部署好的服务**，不提供、不生�
 
 ## 1. 在 stack.yml 里写清组件地址
 
-生成的配置里，组件之间互相访问要用地址，这些地址来自 `hub.endpoints`；keel-stack 自己在执行 doctor、verify、silence 和 reload 时，要用 `hub.admin` 里的地址：
+生成的配置里，组件之间互相访问要用地址，这些地址来自 `hub.endpoints`：
 
 ```yaml
 hub:
@@ -29,11 +29,6 @@ hub:
     probe: blackbox:9115
     json_exporter: json-exporter:7979
   secrets_dir: /run/secrets      # Prometheus、json_exporter、Alertmanager 读取密钥文件的目录
-  admin:                         # keel-stack 访问这些组件用的地址（从运行 keel-stack 的机器出发）
-    prometheus_url: http://127.0.0.1:9090
-    alertmanager_url: http://127.0.0.1:9093
-    relay_url: http://127.0.0.1:9095
-    reload: false                # true = 每次 build 后自动调用 /-/reload（等同于 build --reload）
 ```
 
 `endpoints` 的默认值是 `alertmanager:9093`、`alert-relay:9095`、`blackbox:9115`、`json-exporter:7979`。改完执行 `keel-stack build`。
@@ -66,26 +61,29 @@ hub:
 | alert-relay | `POST /-/reload`（需要 relay token）会重新读取 `config.json`，已有的状态保留；直接重启容器也可以 |
 | blackbox / json_exporter | 重启容器（配置很少变化） |
 
-需要 keel-stack 代你重载时，必须显式开启：执行 `keel-stack build --reload`，或者设置 `hub.admin.reload: true`。它会依次对 `hub.admin` 里的三个地址调用 `/-/reload`，并打印每一个的结果。默认不调用。
+重载由人来做（keel-stack 不连接组件）。`generated/hub/RUNNING.md` 的 "Apply a new build" 一节给出了现成的 curl 命令：
+
+```bash
+curl -XPOST <prometheus>/-/reload
+curl -XPOST <alertmanager>/-/reload
+curl -XPOST -H "Authorization: Bearer $ALERT_RELAY_WEBHOOK_TOKEN" <relay>/-/reload
+```
 
 注意：重载只会让组件重新读取它已经能看到的文件。生成的文件怎么送到组件那里，取决于你的部署方式：同机挂载、CI 同步、ConfigMap 等都可以。
 
-## 4. 检查有没有接好：`keel-stack doctor`
+## 4. 检查有没有接好（人工）
 
-`doctor` 用 `hub.admin` 里的地址访问运行中的组件，检查以下几项：
+`generated/hub/RUNNING.md` 的最后几节就是检查清单：
 
-- **可达**：Prometheus `/api/v1/targets`、Alertmanager `/-/ready`、relay `/healthz`。
-- **规则已加载**：Prometheus `/api/v1/rules` 里有全部 hub 规则，并且表达式和 `generated/hub` 里的一致。比较前会把双方的表达式规范化，忽略空白和标签匹配器的顺序。
-- **抓取任务存在**：Prometheus `/api/v1/status/config` 里有全部 `hub/*` 抓取任务。
-- **Alertmanager 路由已合并**：`/api/v2/status` 返回的配置里，hub 的 receiver、子路由和抑制规则都在。比较时会规范化 Alertmanager 自己的写法，比如 `24h` 写成 `1d`、matcher 被重新排序。
-- **relay 配置是最新的**：relay `/healthz` 返回的 `config_sha256`，要等于 `generated/hub/relay/config.json` 的 sha256。
-- **出口**：每一级告警的渠道都配好了，相应的环境变量也都已设置。
-
-```bash
-keel-stack doctor                     # 输出可读的报告
-keel-stack doctor --fail-on missing   # 有问题就退出 1，适合放在 CI 或部署之后
-keel-stack verify --yes               # 每一级发一条演练告警，确认真的送到了
-```
+| 检查 | 怎么做 |
+|---|---|
+| 规则已加载 | Prometheus `/rules` 页面，或 `curl <prometheus>/api/v1/rules`，应该能看到 `hub-*` 规则组 |
+| 抓取正常 | Prometheus `/targets`，所有 `hub/*` 任务都是 UP |
+| Alertmanager 路由已合并 | Alertmanager UI 的 Status 页，或 `curl <alertmanager>/api/v2/status`，应该有 `relay-p0/p1/p2/watchdog` 这几个 receiver 和按级别的子路由 |
+| relay 用的是这次 build 的配置 | `curl <relay>/healthz` 返回的 `config_sha256`，等于 `sha256sum generated/hub/relay/config.json` 的结果 |
+| 每一级都能送达 | 按 RUNNING.md 的 "Test alerts" 一节，每个级别 `curl POST <alertmanager>/api/v2/alerts` 一条，看群里收到卡片；P2 再 `curl POST <relay>/digest/flush` |
+| 静默 | `amtool --alertmanager.url=<alertmanager> silence add …`，或者用 Alertmanager UI |
+| 服务商那边接好了 | RUNNING.md 的 "Wiring checklist"：每个资源和项目在服务商那边要做的事 |
 
 ## 5. 不同环境的对接要点
 
@@ -100,22 +98,22 @@ keel-stack verify --yes               # 每一级发一条演练告警，确认�
 **已有的 Prometheus / Alertmanager**
 - 按 [§2](#2-每个组件要用哪些生成文件) 的"合并"方式处理：规则文件加进 `rule_files`，复制 `hub/*` 抓取任务，合并 Alertmanager 的 receiver、子路由和抑制规则。
 - 把 `hub.endpoints.alertmanager` 指向你的 Alertmanager，然后重新 build。relay 接收到的事件会发到这个地址。
-- 用 `keel-stack doctor` 确认合并完整。这些检查本身就是按"合并进已有配置"的情况设计的。
+- 用 [§4](#4-检查有没有接好人工) 的清单确认合并完整。
 
 **Kubernetes**
 - 生成的文件做成 ConfigMap，比如 `kubectl create configmap hub-relay --from-file=generated/hub/relay/config.json --dry-run=client -o yaml`；密钥文件和 `.env` 做成 Secret。
 - alert-relay 用 `replicas: 1`，配一个 PVC 挂在 `/var/lib/alert-relay`，再用 Service 和 Ingress 暴露出来。拉私有镜像要配 `imagePullSecrets`，指向 `ghcr.io`。
 - 用 prometheus-operator 时，把 `hub.rules.yml` 的 `groups` 包进一个 `PrometheusRule` 资源，把路由写成 `AlertmanagerConfig`。注意 operator 会自动给 AlertmanagerConfig 的路由加上命名空间匹配条件。
-- ConfigMap 更新后，等 kubelet 把新文件同步到 Pod 里，再执行 `keel-stack build --reload`，或者用你自己的重载机制。
+- ConfigMap 更新后，等 kubelet 把新文件同步到 Pod 里，再按 §3 用 curl 重载，或者用你自己的重载机制。
 - `hub.endpoints` 写集群内的 DNS 名称，比如 `alertmanager-operated.monitoring:9093`。
 
 ## 6. Grafana Cloud
 
 使用 `hub.target: grafana-cloud` 时：
-- Prometheus 和 Alertmanager 由 Grafana Cloud 托管。规则和 Alertmanager 配置用 `keel-stack deploy --yes` 上传（Mimir API；relay token 只在上传时写入）。这一步只同步配置，不启动任何东西。
+- Prometheus 和 Alertmanager 由 Grafana Cloud 托管。规则和 Alertmanager 配置由你用 `mimirtool`（或 `cortextool`）上传，命令见 RUNNING.md 的 "Upload to Grafana Cloud" 一节。`alertmanager.yml` 里 relay token 的位置是占位符 `__ALERT_RELAY_WEBHOOK_TOKEN__`：在临时副本里替换成真实 token 再上传，不要改 `generated/` 里的文件。
 - 你需要自己运行三样东西：
   - Grafana Alloy：挂载 `alloy/config.alloy`，并设置环境变量 `GRAFANA_CLOUD_PROM_URL`、`GRAFANA_CLOUD_PROM_USER`、`GRAFANA_CLOUD_API_KEY`；
   - 需要的 exporter；
   - alert-relay：除了 `.env` 里的变量，还要设置 `ALERTMANAGER_URL=<GRAFANA_CLOUD_AM_URL>/alertmanager`、`ALERTMANAGER_USERNAME`、`ALERTMANAGER_PASSWORD`，这样它才能把接收到的事件发给 Grafana Cloud 的 Alertmanager。
 - relay 必须能从公网访问，地址写在 `hub.public_url`。
-- `doctor` 会检查 Grafana Cloud 的 Alertmanager 路由，但这个目标下没有 Prometheus targets 和 rules 接口可查，所以不检查规则；`build --reload` 也不适用。
+- 检查方式同 §4，在 Grafana Cloud 的界面里查看规则和 Alertmanager 配置。

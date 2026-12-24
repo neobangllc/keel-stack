@@ -1,27 +1,32 @@
 # yaml-language-server: $schema=../../../.keel-stack/schema.json
-# stack.yml of the operations repo. It never repeats what a service declares:
-# each service repo's keel.yml generates its ops/health.yml, and
-# health_sources below picks all of them up.
-#
-# alert-relay (the published image ghcr.io/brizenchi/keel-stack-relay, run by you)
-# turns Sentry alerts into Feishu cards.
+# stack.yml of the operations repo. It never repeats what a service declares: each service
+# repo's keel.yml generates its ops/health.yml, and health_sources below picks them all up as
+# notification-hub projects (tier, probes, heartbeats). This file only decides severities and
+# where notifications go; ops/.env holds the connection keys.
+#   keel-stack validate && keel-stack build    # -> generated/hub/ for your Prometheus, Alertmanager, blackbox, alert-relay
 version: 1
 name: acme
 
-# Which provider covers each capability, for every service.
-providers:
-  errors:
-    provider: sentry           # SENTRY_AUTH_TOKEN, SENTRY_ORG (SENTRY_TEAM to create the project)
-    team: backend
-  uptime: betterstack          # BETTERSTACK_API_TOKEN
-  heartbeat: betterstack
-  deploy_markers: sentry       # releases registered by keel's release.yml
-  notify:
-    provider: feishu           # critical -> p0_prod (ALERT_WEBHOOK_P0_PROD), others -> p1_ops (ALERT_WEBHOOK_P1_OPS)
-    relay_url: https://relay.example.com
+hub:
+  target: self-hosted
+  public_url: https://relay.example.com
+  timezone: Asia/Shanghai
+  routes:
+    p0_prod:   [{ channel: feishu, webhook: "${ALERT_WEBHOOK_P0_PROD}" }]   # orders-api is critical
+    p1_ops:    [{ channel: feishu, webhook: "${ALERT_WEBHOOK_P1_OPS}" }]    # invoice-worker is standard
+    p2_digest: [{ channel: feishu, webhook: "${ALERT_WEBHOOK_P1_OPS}" }]
+  tiers:
+    P0: { route: p0_prod }
+    P1: { route: p1_ops }
+    P2: { route: p2_digest }
+
+resources:
+  sentry-acme:
+    provider: sentry                 # Sentry issue webhooks -> /ingest/sentry (project slug acme-backend)
+    used_by: [orders-api, invoice-worker]
 
 # Every service repo checked out next to this one (../<repo>/ops/health.yml).
-# Missing files and wrong format versions are listed by `keel-stack plan`.
+# Missing files and wrong format versions are reported by `keel-stack validate` (warnings; --strict fails).
 health_sources:
   - ../*/ops/health.yml
 

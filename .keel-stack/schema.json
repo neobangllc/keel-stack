@@ -1308,26 +1308,6 @@
         "secrets_dir": {
           "type": "string",
           "description": "Directory where Prometheus / json_exporter / Alertmanager read secret files (default /run/secrets)"
-        },
-        "admin": {
-          "type": "object",
-          "description": "Where keel-stack reaches your running components from the machine it runs on (doctor, verify, silence, build --reload). Defaults: http://127.0.0.1:9090 / :9093 / :9095",
-          "properties": {
-            "prometheus_url": {
-              "type": "string"
-            },
-            "alertmanager_url": {
-              "type": "string"
-            },
-            "relay_url": {
-              "type": "string"
-            },
-            "reload": {
-              "type": "boolean",
-              "description": "Call /-/reload on Prometheus, Alertmanager and alert-relay after every keel-stack build (default false; same as build --reload)"
-            }
-          },
-          "additionalProperties": false
         }
       },
       "additionalProperties": false

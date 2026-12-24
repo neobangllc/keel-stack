@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end: the quickstart demo against components stood up by the test-only
 # tests/e2e/docker-compose.yml and a locally built relay image (KEEL_STACK_RELAY_IMAGE).
-# Needs Docker; run by CI (job hub-e2e). Also exercises `build --reload` and doctor's consistency checks.
+# Needs Docker; run by CI (job hub-e2e). Follows the manual steps of generated/hub/RUNNING.md with
+# curl (reload, test alerts per severity, digest flush): the CLI never connects to anything.
 # P0 (pulled metric), P1 (Sentry event), resolved, P2 digest and the verify drill must reach the sink.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,6 +17,7 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
 fi
 cp "$ROOT/examples/notification-hub/demo/stack.yml" "$WORK/stack.yml"
 cp "$ROOT/tests/e2e/docker-compose.yml" "$WORK/docker-compose.yml"
+cp "$ROOT/examples/notification-hub/demo/.env.example" "$WORK/.env.example"
 sed -i "s#\.\./\.\./\.\./\.keel-stack#$ROOT/.keel-stack#" "$WORK/stack.yml"
 TOKEN="$(python3 -c 'import secrets;print(secrets.token_hex(16))')"
 cat > "$WORK/.env" <<ENV
@@ -31,13 +33,25 @@ cd "$WORK"
 docker compose --env-file .env config --quiet
 docker compose --env-file .env up -d
 for i in $(seq 1 60); do curl -fsS http://127.0.0.1:9095/healthz >/dev/null 2>&1 && curl -fsS http://127.0.0.1:9093/-/ready >/dev/null 2>&1 && curl -fsS http://127.0.0.1:9090/-/ready >/dev/null 2>&1 && break; sleep 2; done
-"$KS" doctor --fail-on missing      # reachable, rules loaded, routes and relay config current
-# build --reload: change a threshold, rebuild with reload, doctor must still see everything current
-sed -i 's/project_ref: abcdefghijklmnopqrst/project_ref: abcdefghijklmnopqrst\n    pull: { disk: { P1: 0.81, P0: 0.95 } }/' stack.yml
-"$KS" build --reload
-sleep 3
-"$KS" doctor --fail-on missing
 A="Authorization: Bearer $TOKEN"
+check_loaded() {   # the "Is everything connected?" checks of RUNNING.md, by hand with curl
+  curl -fsS http://127.0.0.1:9090/api/v1/rules | python3 -c "import json,sys; g=[x['name'] for x in json.load(sys.stdin)['data']['groups']]; assert any(n.startswith('hub-') for n in g), g"
+  curl -fsS http://127.0.0.1:9093/api/v2/status | python3 -c "import json,sys; c=json.load(sys.stdin)['config']['original']; assert 'relay-p0' in c and 'relay-watchdog' in c"
+  want=$(sha256sum generated/hub/relay/config.json | cut -c1-64)
+  curl -fsS http://127.0.0.1:9095/healthz | python3 -c "import json,sys; assert json.load(sys.stdin)['config_sha256'] == '$want'"
+  echo "  [PASS] rules loaded, Alertmanager routes present, relay config current"
+}
+check_loaded
+# change a threshold, rebuild, reload by hand (RUNNING.md "Apply a new build")
+sed -i 's/project_ref: abcdefghijklmnopqrst/project_ref: abcdefghijklmnopqrst\n    pull: { disk: { P1: 0.81, P0: 0.95 } }/' stack.yml
+"$KS" build
+curl -fsS -XPOST http://127.0.0.1:9090/-/reload
+curl -fsS -XPOST http://127.0.0.1:9093/-/reload
+curl -fsS -XPOST -H "$A" http://127.0.0.1:9095/-/reload >/dev/null
+sleep 3
+check_loaded
+grep -q '>= 0.81' generated/hub/prometheus/rules/hub.rules.yml
+curl -fsS http://127.0.0.1:9090/api/v1/rules | grep -q '0.81' && echo "  [PASS] reloaded Prometheus runs the new threshold"
 curl -fsS -X PUT -H "$A" --data-binary @generated/hub/demo/supabase-demo.P0.prom http://127.0.0.1:9095/demo/metrics/supabase-demo
 curl -fsS -H "$A" -H "Sentry-Hook-Resource: issue" -H "Content-Type: application/json" \
   -d '{"action":"created","data":{"issue":{"id":"101","title":"ZeroDivisionError","level":"error","project":{"slug":"demo-backend"}}}}' http://127.0.0.1:9095/ingest/sentry
@@ -70,7 +84,13 @@ curl -fsS -H "$A" -H "Sentry-Hook-Resource: issue" -H "Content-Type: application
 for i in $(seq 1 30); do
   curl -fsS -H "$A" http://127.0.0.1:9095/digest | grep -q '"issue_id": "102"' && break; sleep 3
 done
-"$KS" digest flush >/dev/null
+curl -fsS -XPOST -H "$A" http://127.0.0.1:9095/digest/flush >/dev/null
 wait_for /p2 "[P2 汇总]" 30
-"$KS" verify --yes --flush-digest
+# test alerts per severity, exactly as RUNNING.md prints them
+for sev in P0 P1; do
+  curl -fsS -XPOST http://127.0.0.1:9093/api/v2/alerts -H 'Content-Type: application/json' \
+    -d "[{\"labels\":{\"alertname\":\"HubDrill\",\"severity\":\"$sev\",\"signal\":\"drill\",\"project\":\"drill\"},\"annotations\":{\"title\":\"drill $sev\"}}]"
+done
+wait_for /p0 "[P0] [drill] HubDrill" 60
+wait_for /p1 "[P1] [drill] HubDrill" 60
 echo "hub compose e2e: OK"

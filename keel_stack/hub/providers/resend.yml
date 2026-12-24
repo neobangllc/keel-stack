@@ -49,3 +49,5 @@ demo_samples:
     resend_emails_monthly_limit 3000
     resend_emails_daily_used 99
     resend_emails_daily_limit 100
+checklist:                             # manual steps listed in generated/hub/RUNNING.md ({field} = resource field)
+  - 'Put a Resend API key in the secret file listed under "Secret files" (json_exporter reads GET https://api.resend.com/usage).'
