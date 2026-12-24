@@ -116,6 +116,23 @@ def section_engine() -> None:
     sig = hmac.new(secret.encode(), ts.encode() + b"." + body, hashlib.sha256).hexdigest()
     m2 = {"verify": {"timestamped_hmac_sha256": {"header": "X-TS", "secret_env": "SIG", "tolerance": "5m"}}}
     check("timestamped hmac ok", ingest.verify_request(m2, body, {"X-TS": f"t={ts},v1={sig}"}, {"SIG": secret})[0])
+    mp = {"verify": {"hmac_sha256": {"header": "X-Hub-Signature-256", "secret_env": "SIG", "prefix": "sha256="}}}
+    check("hmac with prefix ok (sha256=<hex>)", ingest.verify_request(mp, body, {"X-Hub-Signature-256": "sha256=" + good}, {"SIG": secret})[0])
+    check("hmac with prefix: bare hex rejected", not ingest.verify_request(mp, body, {"X-Hub-Signature-256": good}, {"SIG": secret})[0])
+    check("hmac with prefix: wrong secret rejected", not ingest.verify_request(mp, body, {"X-Hub-Signature-256": "sha256=" + good}, {"SIG": "other"})[0])
+    # generic match / value features used by event mappings (e.g. github.webhook)
+    run = {"branch": "main", "repo": {"default": "main"}, "event": "push", "empty": ""}
+    check("same: equal fields match", ingest.condition_matches({"same": [["$.branch", "$.repo.default"]]}, run))
+    check("same: different fields do not match", not ingest.condition_matches({"same": [["$.branch", "$.event"]]}, run))
+    check("same: empty fields never match", not ingest.condition_matches({"same": [["$.empty", "$.missing"]]}, run))
+    check("jsonpath_not: excluded value does not match", not ingest.condition_matches({"jsonpath_not": {"$.event": ["push"]}}, run))
+    check("jsonpath_not: other value matches", ingest.condition_matches({"jsonpath_not": {"$.event": ["pull_request"]}}, run))
+    L = {"A": {"o/r": "api"}, "T": {"api": "critical"}}
+    spec = {"value": "o/r", "lookup": ["A", "T"], "map": {"critical": "P0", "standard": "P1"}, "map_default": "P2"}
+    check("chained lookup then map", ingest.resolve_value(spec, {}, L) == "P0")
+    check("chained lookup miss -> map_default", ingest.resolve_value({**spec, "value": "x/y"}, {}, L) == "P2")
+    check("lookup_miss template", ingest.resolve_value({"jsonpath": "$.r", "lookup": "A", "lookup_miss": "unknown {{ $.r }}"}, {"r": "x/y"}, L) == "unknown x/y")
+    check("map_default for unmapped value", ingest.resolve_value({"value": "zzz", "map": {"a": "b"}, "map_default": "d"}, {}) == "d")
     check("timestamped hmac too old", not ingest.verify_request(m2, body, {"X-TS": f"t={int(ts) - 3600},v1={sig}"}, {"SIG": secret})[0])
 
 
@@ -235,6 +252,42 @@ def section_relay() -> None:
         code, out = post(f"{base}/ingest/sentry", None, {**auth, "Sentry-Hook-Resource": "issue", "Sentry-Hook-Signature": sig}, raw=raw)
         check("good Sentry signature accepted", code == 200, str(out))
         del os.environ["SENTRY_CLIENT_SECRET"]
+        # github workflow_run webhook: X-Hub-Signature-256, default branch failure -> P1, success -> resolved
+        cfg["ingest"]["lookups"].update({"projects.by_alias": {"acme/shopkit": "shopkit"}, "projects.tier": {"shopkit": "standard"}})
+        gh_map = next(e for e in maps if e["provider"] == "github")
+        fail = next(e for e in gh_map["examples"] if e["expect"].get("status") == "firing")["body"]
+        fail = {**fail, "repository": {"full_name": "acme/shopkit", "default_branch": "main"}}
+        ok = {**fail, "workflow_run": {**fail["workflow_run"], "conclusion": "success"}}
+        os.environ["GITHUB_WEBHOOK_SECRET"] = "gh-secret"
+        gh_hdr = {**auth, "X-GitHub-Event": "workflow_run"}
+        raw = json.dumps(fail).encode()
+        code, out = post(f"{base}/ingest/github", None, {**gh_hdr, "X-Hub-Signature-256": "sha256=" + "0" * 64}, raw=raw)
+        check("github: bad X-Hub-Signature-256 rejected", code == 401, str(out))
+        code, out = post(f"{base}/ingest/github", None, gh_hdr, raw=raw)
+        check("github: missing signature rejected", code == 401, str(out))
+        n = len(rec.paths("/api/v2/alerts"))
+        sig = "sha256=" + hmac.new(b"gh-secret", raw, hashlib.sha256).hexdigest()
+        code, out = post(f"{base}/ingest/github", None, {**gh_hdr, "X-Hub-Signature-256": sig}, raw=raw)
+        am = rec.paths("/api/v2/alerts")
+        lab = am[-1]["body"][0]["labels"] if len(am) > n else {}
+        check("github: signed default-branch failure -> P1 CIWorkflowFailed on shopkit", code == 200 and lab.get("alertname") == "CIWorkflowFailed"
+              and lab.get("severity") == "P1" and lab.get("project") == "shopkit", str(out))
+        raw = json.dumps(ok).encode()
+        sig = "sha256=" + hmac.new(b"gh-secret", raw, hashlib.sha256).hexdigest()
+        code, out = post(f"{base}/ingest/github", None, {**gh_hdr, "X-Hub-Signature-256": sig}, raw=raw)
+        am = rec.paths("/api/v2/alerts")
+        check("github: later success resolves the same alert (endsAt, same labels)", code == 200 and bool(am[-1]["body"][0].get("endsAt"))
+              and am[-1]["body"][0]["labels"] == lab, str(am[-1:]))
+        pr = {**fail, "workflow_run": {**fail["workflow_run"], "event": "pull_request"}}
+        raw = json.dumps(pr).encode()
+        sig = "sha256=" + hmac.new(b"gh-secret", raw, hashlib.sha256).hexdigest()
+        code, out = post(f"{base}/ingest/github", None, {**gh_hdr, "X-Hub-Signature-256": sig}, raw=raw)
+        check("github: pull request run ignored (202)", code == 202 and not out.get("accepted"), str(out))
+        raw = b'{"zen": "hi"}'
+        sig = "sha256=" + hmac.new(b"gh-secret", raw, hashlib.sha256).hexdigest()
+        code, out = post(f"{base}/ingest/github", None, {**auth, "X-GitHub-Event": "ping", "X-Hub-Signature-256": sig}, raw=raw)
+        check("github: ping ignored (202)", code == 202, str(out))
+        del os.environ["GITHUB_WEBHOOK_SECRET"]
         # unmatched event ignored, unknown mapping ignored
         code, out = post(f"{base}/ingest/sentry", {"action": "assigned"}, {**auth, "Sentry-Hook-Resource": "issue"})
         check("unmatched event ignored (202)", code == 202 and not out.get("accepted"), str(out))

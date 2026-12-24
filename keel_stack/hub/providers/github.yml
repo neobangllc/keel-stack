@@ -1,0 +1,14 @@
+# Event source provider: GitHub (push only). Repository / organization webhooks -> /ingest/github
+# (mapping github.webhook): failed CI on the default branch alerts, the next success resolves.
+provider: github
+title: GitHub
+id_field: ""
+native_notifications: [email]          # GitHub only emails the person who triggered the run
+credentials:
+  webhook_secret: { required_for: verify, required: true, env_name: GITHUB_WEBHOOK_SECRET, help: "Webhook secret (X-Hub-Signature-256)" }
+push:
+  webhook: github.webhook
+checklist:                             # manual steps listed in generated/hub/RUNNING.md ({field} = resource field)
+  - 'GitHub repository (or organization) -> Settings -> Webhooks -> Add webhook: Payload URL {public_url}/ingest/github?token=<ALERT_RELAY_WEBHOOK_TOKEN>, Content type application/json.'
+  - 'Secret: the value of the variable named below (the relay checks X-Hub-Signature-256). Events: "Let me select individual events" -> only "Workflow runs". Active.'
+  - 'List each repository as owner/repo under projects.<name>.repos (tier critical -> P0, otherwise P1; unknown repositories arrive as P2).'

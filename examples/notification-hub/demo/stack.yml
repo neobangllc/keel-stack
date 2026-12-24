@@ -29,10 +29,15 @@ resources:
   sentry-demo:
     provider: sentry
     used_by: [demo-app]
+  github-demo:
+    provider: github               # signed workflow_run events sent with curl (quickstart §2)
+    credentials: { webhook_secret: "${GITHUB_WEBHOOK_SECRET}" }
+    used_by: [demo-app]
 projects:
   demo-app:
     tier: standard
     aliases: [demo-backend]        # Sentry project slug -> project
+    repos: [demo-org/demo-app]     # GitHub repository -> project
     probes: ["http://alert-relay:9095/healthz"]
     heartbeats:
       - { name: demo-nightly-job, max_age: 3m }

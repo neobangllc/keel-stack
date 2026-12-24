@@ -1483,6 +1483,14 @@
           },
           "runbook": {
             "type": "string"
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+            },
+            "description": "Code repositories of this project as owner/repo (GitHub CI notifications map to the project)"
           }
         },
         "additionalProperties": false

@@ -4,10 +4,11 @@ How to use it, step by step (Chinese): [`docs/notification-hub-quickstart.md`](.
 
 | Path | What it is |
 |---|---|
-| [`demo/stack.yml`](demo/stack.yml) | 10-minute local demo. No provider account needed: a fake Supabase serves metrics you `PUT` into alert-relay, and fake Sentry events are sent with curl |
-| [`stack.yml`](stack.yml) | A team (`acme`) with three projects. One Supabase is shared by all three. Also Upstash, Resend, Sentry, Stripe, Better Stack (native), probes and heartbeats. P0 fans out to Feishu + Telegram |
+| [`demo/stack.yml`](demo/stack.yml) | 10-minute local demo. No provider account needed: a fake Supabase serves metrics you `PUT` into alert-relay, and fake Sentry and GitHub events are sent with curl |
+| [`stack.yml`](stack.yml) | A team (`acme`) with three projects. One Supabase is shared by all three. Also Upstash, Resend, Sentry, Stripe, GitHub CI (repos under `projects.<name>.repos`), Better Stack (native), probes and heartbeats. P0 fans out to Feishu + Telegram |
 | `.env.example`, `demo/.env.example` | Every variable each stack.yml references (`keel-stack validate` checks this) |
 | [`mappings/acme-billing.webhook.yml`](mappings/acme-billing.webhook.yml) | The team's own event source: any JSON webhook becomes an alert by adding a file, with no code |
+| [`mappings/github-deployments.webhook.yml`](mappings/github-deployments.webhook.yml) | Optional: failed GitHub deployments (`deployment_status`), at `/ingest/github-deployments`. Off until listed in `hub.mappings` |
 
 ```bash
 keel-stack init --example team --dir my-team                         # the same starter as stack.yml here (team template)

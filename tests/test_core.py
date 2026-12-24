@@ -98,7 +98,8 @@ def section_cli() -> None:
         team = (REPO_ROOT / "keel_stack" / "templates" / "team")
         check("the team template is the shipped example (examples/notification-hub)",
               (team / "stack.yml").read_text() == (REPO_ROOT / "examples" / "notification-hub" / "stack.yml").read_text()
-              and (team / "mappings" / "acme-billing.webhook.yml").read_text() == (REPO_ROOT / "examples" / "notification-hub" / "mappings" / "acme-billing.webhook.yml").read_text())
+              and sorted(f.name for f in (team / "mappings").iterdir()) == sorted(f.name for f in (REPO_ROOT / "examples" / "notification-hub" / "mappings").iterdir())
+              and all(f.read_text() == (REPO_ROOT / "examples" / "notification-hub" / "mappings" / f.name).read_text() for f in (team / "mappings").iterdir()))
 
         # validate: failures
         d = tdir / "minimal"

@@ -2,6 +2,43 @@
 
 All notable changes to `keel-stack` are documented in this file.
 
+## [0.9.0] - 2026-12-24
+
+**GitHub CI failure notifications move into the hub** (keel v3 drops its own CI notifications).
+
+New event-source provider `github` (provider module `providers/github.yml` + mapping `mappings/github.webhook.yml`; data only, no GitHub-specific code):
+- **`/ingest/github`** receives `workflow_run` webhooks and verifies `X-Hub-Signature-256` with the resource's `webhook_secret` (`${VAR}`, required). A bad signature gets 401.
+- Failed or timed-out runs on the repository's **default branch** → P1, or P0 when the project is `tier: critical`. The next success of the same workflow on that branch resolves the alert (`CIWorkflowFailed`, labels `project`, `repo`, `workflow`, `branch`). An alert nobody fixes ends after 72h.
+- Runs triggered by pull requests (`pull_request`, `pull_request_target`) and runs on other branches never notify. `ping` and in-progress events are ignored (202).
+- Repositories map to projects through the new **`projects.<name>.repos: [owner/repo]`** (a repo can belong to one project only; aliases work too). An unknown repository arrives as **P2** and its card says `未登记仓库 owner/repo`.
+- Failed release workflows are `workflow_run` events too. Failed GitHub *deployments* are optional: the team mapping `examples/notification-hub/mappings/github-deployments.webhook.yml` (`deployment_status`, `/ingest/github-deployments`) turns on once it is listed in `hub.mappings`.
+
+stack.yml:
+```yaml
+resources:
+  github-acme:
+    provider: github
+    credentials: { webhook_secret: "${GITHUB_WEBHOOK_SECRET}" }
+    used_by: [nichepop]
+projects:
+  nichepop: { tier: critical, repos: [acme/nichepop-backend] }
+```
+- `validate` rejects a github resource without `webhook_secret` and a plaintext secret. It also rejects a repo listed under two projects, and checks that `.env.example` lists `GITHUB_WEBHOOK_SECRET`.
+- `build` puts the mapping and the repo → project / tier tables into `relay/config.json`. RUNNING.md's wiring checklist gives the GitHub steps: Settings → Webhooks, Payload URL, `application/json`, the secret, and only "Workflow runs".
+- `init` templates: `minimal` and `team` include a github resource and `repos`. The quickstart has a new section, §3.5 "GitHub：主分支 CI 失败通知"; later sections are renumbered. The demo sends signed GitHub events with curl.
+
+Generic mapping features (usable by any event source, docs/notification-hub.md §18.2):
+- `verify.hmac_sha256.prefix` (e.g. `sha256=`).
+- `match.jsonpath_not` (exclude values) and `match.same` (two fields equal and non-empty).
+- Values: `lookup` may be a list (chained tables, e.g. `[projects.by_alias, projects.tier]`), `lookup_miss` (template when the first table misses), `map_default`. Lookup now runs before `map`.
+- `alert.severity` may be a value spec; it must yield P0/P1/P2.
+- Relay lookups gain `projects.tier`.
+- Provider module credentials can be `required: true`.
+
+Tests: engine unit tests (prefix signatures, `same`, `jsonpath_not`, chained lookups), mapping conformance examples, a live relay `/ingest/github` test (good/bad/missing signature, failure → P1, success → resolved, PR run and ping ignored). The Docker e2e (`hub-e2e`) now posts a signed workflow_run failure, waits for the `CIWorkflowFailed` card, and checks that a success sends `[RESOLVED]`.
+
+Relay image: `ghcr.io/brizenchi/keel-stack-relay:0.9.0`.
+
 ## [0.8.0] - 2026-12-24
 
 **Breaking: the CLI only does format checks and configuration scaffolding.**

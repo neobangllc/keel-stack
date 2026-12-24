@@ -24,16 +24,21 @@ hub:
     P1: { route: p1_ops }                                     # handle today
     P2: { route: p2_digest, digest: { mode: relay, at: "09:00" } }   # handle this week: one digest a day
 
-# Shared services, declared once (provider modules: supabase, upstash, resend, json, sentry, stripe, betterstack).
+# Shared services, declared once (provider modules: supabase, upstash, resend, json, sentry, stripe, betterstack, github).
 resources:
   sentry-main:
     provider: sentry                    # Sentry issue webhooks -> /ingest/sentry
+    used_by: [my-app]
+  github-main:
+    provider: github                    # GitHub workflow_run webhooks -> /ingest/github: failed CI on the default branch
+    credentials: { webhook_secret: "${GITHUB_WEBHOOK_SECRET}" }
     used_by: [my-app]
 
 projects:
   my-app:
     tier: standard                      # critical: probe down = P0; otherwise P1
     aliases: [my-app]                   # Sentry project slug(s)
+    repos: [my-org/my-app]              # GitHub owner/repo: CI failures on the default branch -> this project
     probes: [https://my-app.example.com/healthz]
     heartbeats:
       - { name: my-app-nightly, max_age: 26h }
