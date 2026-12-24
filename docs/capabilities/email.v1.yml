@@ -1,0 +1,36 @@
+# DRAFT — not read by keel-stack. Must items (plus main should/data items) only; see docs/capability-framework.md §6.
+capability: email
+version: 1
+revision: 0
+title: 事务邮件
+scope: project
+outputs:
+  - { env: RESEND_API_KEY, exposure: secret }
+checks:
+  - id: email.domain.exists
+    category: exists
+    level: must
+    title: "发信域名已加入"
+  - id: email.dns.present
+    category: connected
+    level: must
+    title: "厂商要求的 SPF / DKIM / Return-Path 记录都在 dns 能力中且值一致"
+  - id: email.domain.verified
+    category: connected
+    level: must
+    title: "厂商显示域名已验证"
+  - id: email.key.in_secrets
+    category: connected
+    level: must
+    title: "发送 key 在密钥中心里，仅发送权限且限定该域名"
+  - id: email.key.in_deploy
+    category: connected
+    level: must
+    title: "部署目标中的值与密钥中心一致"
+  - id: email.dmarc.present
+    category: connected
+    level: should
+    title: "有 DMARC 记录"
+  - id: email.sent.recent
+    category: data
+    title: "最近 N 天发出过任意邮件（只看有无）"

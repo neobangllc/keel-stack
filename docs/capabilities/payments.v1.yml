@@ -1,0 +1,38 @@
+# DRAFT — not read by keel-stack. Must items (plus main should/data items) only; see docs/capability-framework.md §6.
+capability: payments
+version: 1
+revision: 0
+title: 支付
+scope: project
+outputs:
+  - { env: STRIPE_SECRET_KEY, exposure: secret }
+  - { env: STRIPE_WEBHOOK_SECRET, exposure: secret }
+  - { env: STRIPE_PUBLISHABLE_KEY, exposure: public-ok }
+checks:
+  - id: payments.account.active
+    category: exists
+    level: must
+    title: "账号可以收款（charges_enabled）；开户与 KYC 只能人工完成"
+  - id: payments.key.in_secrets
+    category: connected
+    level: must
+    title: "secret / publishable key 在密钥中心里，正式环境 live、其他环境 test"
+  - id: payments.webhook.exists
+    category: exists
+    level: must
+    title: "带标记的 Webhook endpoint 指向应用地址、订阅声明的事件、已启用"
+  - id: payments.webhook_secret.in_secrets
+    category: connected
+    level: must
+    title: "STRIPE_WEBHOOK_SECRET 在密钥中心里且对应该 endpoint"
+  - id: payments.keys.in_deploy
+    category: connected
+    level: must
+    title: "部署目标中的值与密钥中心一致"
+  - id: payments.key.restricted
+    category: exists
+    level: should
+    title: "服务端使用 restricted key"
+  - id: payments.events.recent
+    category: data
+    title: "最近 N 天有任意事件（limit=1，不读金额与客户）"

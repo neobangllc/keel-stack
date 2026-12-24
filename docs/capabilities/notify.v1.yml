@@ -1,0 +1,64 @@
+# DRAFT — not read by keel-stack. See docs/capability-framework.md §6.2.
+capability: notify
+version: 1
+revision: 0
+title: 告警通知
+scope: project
+defaults:
+  routes:
+    p0_prod: ALERT_WEBHOOK_P0_PROD
+    p1_ops: ALERT_WEBHOOK_P1_OPS
+  tier_routes: { critical: p0_prod, standard: p1_ops, best-effort: p1_ops }
+  fallback: ALERT_WEBHOOK_URL
+fields:
+  relay_url:   { type: url }
+  routes:      { type: map, values: env-var-name }
+  tier_routes: { type: map }
+  fallback:    { type: env-var-name }
+outputs: []                 # receiver only; route webhooks are secrets stored in the hub for alert-relay
+inputs:
+  - { capability: secrets, required: false }
+checks:
+  - id: notify.route.configured
+    category: exists
+    level: must
+    title: 每个被用到的路由都能解析到一个渠道（变量、密钥中心或 fallback）
+  - id: notify.route.wellformed
+    category: exists
+    level: must
+    title: 每个路由的值格式正确（只检查格式，不发请求）
+  - id: notify.relay.reachable
+    category: connected
+    level: must
+    applies_when: relay_used
+    title: 有能力经 alert-relay 转发时，relay_url/healthz 从公网可达
+  - id: notify.relay.has_routes
+    category: connected
+    level: must
+    applies_when: relay_in_deploy
+    title: alert-relay 的部署目标里能读到每个路由的 Webhook，且与密钥中心一致
+  - id: notify.producers.wired
+    category: connected
+    level: must
+    title: 汇总项：每个启用了告警出口的能力，其 *.alert.routes_to_notify 均已通过
+  - id: notify.route.fallback
+    category: exists
+    level: should
+    title: 配置了 fallback 路由
+  - id: notify.route.signed
+    category: exists
+    level: should
+    title: 配置了签名密钥（飞书 FEISHU_SIGN_SECRET）
+  - id: notify.route.critical_separate
+    category: exists
+    level: should
+    applies_when: has_critical_service
+    title: p0_prod 与 p1_ops 不是同一个渠道
+  - id: notify.relay.token
+    category: connected
+    level: should
+    applies_when: relay_used
+    title: relay 公网可达时设置了 ALERT_RELAY_WEBHOOK_TOKEN
+verify:
+  - id: notify.verify.test_card
+    title: 经共享通知模块向每个路由发送测试卡片，确认渠道接受（飞书 code == 0）

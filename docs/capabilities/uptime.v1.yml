@@ -1,0 +1,24 @@
+# DRAFT — not read by keel-stack. Must items (plus main should/data items) only; see docs/capability-framework.md §6.
+capability: uptime
+version: 1
+revision: 0
+title: 可用性探测
+scope: service
+outputs: []
+checks:
+  - id: uptime.probe.covered
+    category: exists
+    level: must
+    title: "每个探测 URL 都被未暂停的监控覆盖"
+  - id: uptime.heartbeat.exists
+    category: exists
+    level: must
+    title: "每个声明的心跳存在且未暂停"
+  - id: uptime.heartbeat_url.in_secrets
+    category: connected
+    level: must
+    title: "每个心跳的 ping URL 在密钥中心里"
+  - id: uptime.alert.routes_to_notify
+    category: connected
+    level: must
+    title: "告警升级策略指向 notify"

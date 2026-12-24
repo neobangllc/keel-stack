@@ -2,6 +2,10 @@
 
 All notable changes to `keel-stack` are documented in this file.
 
+## [Unreleased]
+
+- **Design draft: capability framework** (`docs/capability-framework.md`, docs only, no behaviour change). Proposes extending keel-stack from service health to configuring a whole SaaS stack of hosted services from one YAML: capability contracts (`docs/capabilities/*.v1.yml` drafts), OTel naming, a plugin interface (describe / plan / apply / connect / check / verify), conformance tests, a support matrix and Infisical as the secrets hub. Sample: `examples/saas-starter/stack.yml`.
+
 ## [0.4.0] - 2026-12-23
 
 keel and keel-stack now work as one flow. `keel.yml` is the only file a service team edits:

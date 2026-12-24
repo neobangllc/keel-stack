@@ -1,0 +1,29 @@
+# DRAFT — not read by keel-stack. Must items (plus main should/data items) only; see docs/capability-framework.md §6.
+capability: analytics
+version: 1
+revision: 0
+title: 产品分析
+scope: project
+outputs:
+  - { env: POSTHOG_PROJECT_API_KEY, exposure: public-ok }
+  - { env: POSTHOG_HOST, exposure: public-ok }
+checks:
+  - id: analytics.project.exists
+    category: exists
+    level: must
+    title: "项目存在"
+  - id: analytics.key.in_secrets
+    category: connected
+    level: must
+    title: "项目 key 与 host 在密钥中心里"
+  - id: analytics.key.in_deploy
+    category: connected
+    level: must
+    title: "部署目标中的值与密钥中心一致"
+  - id: analytics.domains.allowed
+    category: connected
+    level: should
+    title: "授权域名包含应用域名"
+  - id: analytics.events.recent
+    category: data
+    title: "最近 N 天有任意事件（只取计数）"
