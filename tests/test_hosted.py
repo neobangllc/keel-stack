@@ -62,7 +62,7 @@ def test_hosted_mode() -> None:
     check(
         "hosted: only alert-relay files, the health catalog and state are rendered",
         sorted(files) == sorted([
-            ".keel-stack-state.json", "alert-relay-src/Dockerfile", "alert-relay-src/app.py", "alert-relay-src/keel_notify.py",
+            ".keel-stack-state.json", "alert-relay-src/Dockerfile", "alert-relay-src/app.py", "alert-relay-src/keel_ingest.py", "alert-relay-src/keel_notify.py",
             "alert-relay/config.json", "docker-compose.yml", "health/catalog.json",
         ]),
         str(sorted(files)),

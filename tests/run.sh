@@ -7,7 +7,7 @@ cd "$ROOT_DIR"
 echo "==> Running keel-stack automated test suite"
 
 # Ensure executables have +x
-chmod +x bin/keel-stack install.sh tests/run.sh tests/test_suite.py tests/test_health.py tests/test_doctor.py tests/test_verify.py tests/test_plan.py tests/test_plan_betterstack.py tests/test_hosted.py tests/test_keel_e2e.py tests/linkcheck.py tests/upstream_validate.py tests/install_upstream_tools.sh
+chmod +x bin/keel-stack install.sh tests/run.sh tests/test_suite.py tests/test_health.py tests/test_doctor.py tests/test_verify.py tests/test_plan.py tests/test_plan_betterstack.py tests/test_hosted.py tests/test_keel_e2e.py tests/test_channels.py tests/test_relay_hub.py tests/linkcheck.py tests/upstream_validate.py tests/install_upstream_tools.sh
 
 # 1. Shell script syntax checks
 echo "==> Shell syntax checks"
@@ -39,6 +39,11 @@ python3 tests/test_hosted.py
 
 # 2g. examples/keel-e2e: keel-generated health.yml -> plan -> apply -> doctor (L3) -> verify, mocked providers
 python3 tests/test_keel_e2e.py
+
+# 2h. Notification hub: channel conformance (every registered channel), event-mapping
+#     conformance, alert-relay ingest / digest / heartbeat / watchdog endpoints
+python3 tests/test_channels.py
+python3 tests/test_relay_hub.py
 
 # 3. Run root stack.yml sync + check (and clean up generated/ afterward if untracked)
 echo ""
