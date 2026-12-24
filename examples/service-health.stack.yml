@@ -3,8 +3,8 @@
 # one declared inline (for services that do not use keel), one legacy service.
 version: 1
 name: saas-service-health
-presets:
-  - minimal
+providers:
+  notify: feishu
 
 services:
   # Primary source: the service repo's health.yml (fields there take precedence).

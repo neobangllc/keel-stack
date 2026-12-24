@@ -171,17 +171,17 @@ def section_build() -> None:
     check("hub.endpoints / secrets_dir flow into the generated configs", "am.internal:9093" in f2["prometheus/prometheus.yml"] and "relay.internal:9095" in f2["alertmanager/alertmanager.yml"]
           and "/etc/hub-secrets/relay_token" in f2["alertmanager/alertmanager.yml"] and json.loads(f2["relay/config.json"])["ingest"]["alertmanager_url"] == "http://am.internal:9093")
 
-    # reference Compose in the docs (not generated): guardrails, pinned images, works with the build output
+    # test-only Compose (tests/e2e, used by the hub-e2e CI job): guardrails, pinned images, works with the build output
     from keel_stack.hub.images import IMAGES
 
-    ref = REPO_ROOT / "docs" / "run" / "docker-compose.yml"
+    ref = REPO_ROOT / "tests" / "e2e" / "docker-compose.yml"
     compose = yaml.safe_load(ref.read_text(encoding="utf-8"))
     for name, svc in compose["services"].items():
         ok = svc.get("restart") == "unless-stopped" and svc.get("mem_limit") and svc.get("healthcheck") and (svc.get("logging") or {}).get("options", {}).get("max-file") == "3"
-        check(f"docs compose: {name} has restart / mem_limit / logging / healthcheck", bool(ok))
+        check(f"e2e compose: {name} has restart / mem_limit / logging / healthcheck", bool(ok))
     ref_images = {svc["image"].replace("${KEEL_STACK_RELAY_IMAGE:-", "").rstrip("}") for svc in compose["services"].values()}
     want = {v for k, v in IMAGES.items() if k != "alloy"}
-    check("docs compose pins exactly the images in keel_stack/hub/images.py", ref_images == want, f"{sorted(ref_images)} vs {sorted(want)}")
+    check("e2e compose pins exactly the images in keel_stack/hub/images.py", ref_images == want, f"{sorted(ref_images)} vs {sorted(want)}")
     tools = (REPO_ROOT / "tests" / "install_upstream_tools.sh").read_text()
     for key, var in (("prometheus", "PROMETHEUS_VERSION"), ("alertmanager", "ALERTMANAGER_VERSION"), ("blackbox", "BLACKBOX_VERSION")):
         m = re.search(rf'{var}="([^"]+)"', tools)
@@ -190,7 +190,7 @@ def section_build() -> None:
         (pathlib.Path(td) / ".env").write_text("ALERT_RELAY_WEBHOOK_TOKEN=t\n")
         shutil.copy(ref, pathlib.Path(td) / "docker-compose.yml")
         proc = subprocess.run(["docker", "compose", "--env-file", ".env", "--profile", "json", "config", "--quiet"], capture_output=True, text=True, cwd=td)
-        check("docs compose passes `docker compose config` next to a built stack", proc.returncode == 0, proc.stderr[:400])
+        check("e2e compose passes `docker compose config` next to a built stack", proc.returncode == 0, proc.stderr[:400])
 
 
 def section_validation() -> None:
@@ -461,7 +461,8 @@ def section_no_vendor_branches() -> None:
     print("\n[8] core code has no provider / channel branches (only the registries name them)")
     from keel_stack import notify
 
-    names = (set(load_modules()) | set(notify.CHANNELS) | set(TARGETS)) - {"webhook"}  # "webhook" is also an input kind
+    # "webhook" is also an input kind; "alertmanager" is a legacy channel alias and a component name
+    names = (set(load_modules()) | set(notify.CHANNELS) | set(TARGETS)) - {"webhook", "alertmanager"}
     core = ["keel_stack/ingest.py", "keel_stack/hub/model.py", "keel_stack/hub/render.py", "keel_stack/hub/build.py", "keel_stack/hub/cli_hub.py"]
     for rel in core:
         text = (REPO_ROOT / rel).read_text(encoding="utf-8")
@@ -470,7 +471,65 @@ def section_no_vendor_branches() -> None:
         check(f"{rel}: no comparisons against provider/channel/target names", not hits, str(hits))
 
 
+def section_reload_and_consistency() -> None:
+    print("\n[9] build --reload and doctor consistency checks (mock components)")
+    import hashlib
+
+    from keel_stack.hub.cli_hub import _norm_am, _route_in_tree, normalize_promql
+
+    check("PromQL normalized: whitespace and matcher order", normalize_promql('x{b="2", a="1"} >= 0.8') == normalize_promql('x{a="1",b="2"}>=0.8'))
+    check("PromQL normalization keeps commas inside quoted values", normalize_promql('x{a=~"p,q",b="1"}') == 'x{a=~"p,q",b="1"}')
+    check("Alertmanager normalization: 24h == 1d, matcher order, continue:false",
+          _norm_am({"matchers": ['b="1"', 'a="2"'], "repeat_interval": "24h", "continue": False}) == _norm_am({"repeat_interval": "1d", "matchers": ['a="2"', 'b="1"']}))
+    check("route found nested under a parent route", _route_in_tree({"receiver": "x"}, {"receiver": "root", "routes": [{"receiver": "p", "routes": [{"receiver": "x"}]}]}))
+    td = pathlib.Path(tempfile.mkdtemp())
+    raw = raw_of(DEMO)
+    (td / "stack.yml").write_text(yaml.safe_dump(raw), encoding="utf-8")
+    (td / ".env").write_text("ALERT_RELAY_WEBHOOK_TOKEN=tok\nALERT_WEBHOOK_P0_PROD=http://x/p0\nALERT_WEBHOOK_P1_OPS=http://x/p1\nALERT_WEBHOOK_P2_DIGEST=http://x/p2\n")
+    cli_hub.cmd_build(types.SimpleNamespace(config=str(td / "stack.yml"), out=None, check=False, reload=False, alertmanager_url=None, prometheus_url=None, relay_url=None))
+    out = td / "generated" / "hub"
+    rules = yaml.safe_load((out / "prometheus/rules/hub.rules.yml").read_text())
+    am_cfg = yaml.safe_load((out / "alertmanager/alertmanager.yml").read_text())
+    prom_cfg = yaml.safe_load((out / "prometheus/prometheus.yml").read_text())
+    sha = hashlib.sha256((out / "relay/config.json").read_bytes()).hexdigest()
+    loaded_rules = {"status": "success", "data": {"groups": [{"name": g["name"], "rules": [{"type": "alerting", "name": r["alert"], "query": r["expr"].replace(" ", "")} for r in g["rules"]]} for g in rules["groups"]]}}
+    am_status = {"config": {"original": yaml.safe_dump({**am_cfg, "route": {"receiver": "default", "routes": [{"matchers": ['team="x"'], "receiver": "other"}, am_cfg["route"]]}})}}
+    state = {"reloads": []}
+
+    def reload_ok(h, body):
+        state["reloads"].append(h.path)
+        return 200, "{}"
+
+    mock = Mock({"/api/v1/rules": (200, json.dumps(loaded_rules)), "/api/v1/status/config": (200, json.dumps({"data": {"yaml": yaml.safe_dump(prom_cfg)}})),
+                 "/api/v1/targets": (200, json.dumps({"data": {"activeTargets": []}})), "/api/v2/status": (200, json.dumps(am_status)), "/-/ready": (200, "ok"),
+                 "/healthz": (200, json.dumps({"status": "ok", "config_sha256": sha})), "/metrics": (200, ""), "/-/reload": reload_ok})
+    ns = types.SimpleNamespace(config=str(td / "stack.yml"), alertmanager_url=mock.url, prometheus_url=mock.url, relay_url=mock.url, offline=False, json=True, fail_on="missing")
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = cli_hub.hub_doctor(ns)
+    rep = json.loads(buf.getvalue())
+    cons = {c["component"]: c["ok"] for c in rep.get("consistency") or []}
+    check("doctor: rules loaded, scrape jobs, merged Alertmanager (nested) and relay sha all match", cons == {"prometheus": True, "prometheus scrape": True, "alertmanager": True, "alert-relay": True} and code == 0, json.dumps(rep.get("problems")))
+    (out / "relay/config.json").write_text("{}")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = cli_hub.hub_doctor(ns)
+    rep = json.loads(buf.getvalue())
+    check("doctor: a stale relay config is reported and --fail-on missing exits 1", code == 1 and any(c["component"] == "alert-relay" and c["ok"] is False for c in rep["consistency"]))
+    bns = types.SimpleNamespace(config=str(td / "stack.yml"), out=None, check=False, reload=True, alertmanager_url=mock.url, prometheus_url=mock.url, relay_url=mock.url)
+    code = cli_hub.cmd_build(bns)
+    check("build --reload POSTs /-/reload to Prometheus, Alertmanager and alert-relay", code == 0 and state["reloads"].count("/-/reload") == 3, str(state))
+    state["reloads"].clear()
+    bns.reload = False
+    cli_hub.cmd_build(bns)
+    check("build without --reload never calls /-/reload (opt-in)", not state["reloads"])
+
+
 def main() -> int:
+    section_reload_and_consistency()
     section_no_vendor_branches()
     section_build()
     section_validation()

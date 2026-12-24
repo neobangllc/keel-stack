@@ -21,7 +21,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Set up Node.js (for TypeScript starter syntax verification)
+      - name: Set up Node.js (runs the generated Cloudflare Email Worker in tests/test_hub.py)
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -35,10 +35,10 @@ jobs:
           path: ~/.cache/keel-stack-upstream-bin
           key: upstream-bin-${{ runner.os }}-${{ hashFiles('tests/install_upstream_tools.sh') }}
 
-      - name: Install upstream config validators (promtool, amtool, blackbox_exporter, otelcol-contrib)
+      - name: Install upstream config validators (promtool, amtool, blackbox_exporter)
         run: |
           BIN="$HOME/.cache/keel-stack-upstream-bin"
-          if [ ! -x "$BIN/otelcol-contrib" ]; then bash tests/install_upstream_tools.sh "$BIN"; fi
+          if [ ! -x "$BIN/blackbox_exporter" ]; then bash tests/install_upstream_tools.sh "$BIN"; fi
           echo "$BIN" >> "$GITHUB_PATH"
 
       - name: Run full keel-stack test suite
@@ -46,11 +46,10 @@ jobs:
           KEEL_STACK_REQUIRE_UPSTREAM: "1"
         run: bash tests/run.sh
 
-      - name: Build rendered alert-relay image and smoke-test it
+      - name: Build the relay image and smoke-test it
         run: |
-          docker build -q -t keel-stack-alert-relay:ci generated/alert-relay-src
-          docker run --rm keel-stack-alert-relay:ci python3 -c "import sys; sys.path.insert(0, '/app'); import app; assert app.notify.__name__ == 'keel_notify', app.notify.__name__"
-          cid=$(docker run -d -p 127.0.0.1:19095:9095 keel-stack-alert-relay:ci)
+          docker build -q -f services/alert-relay/Dockerfile -t keel-stack-relay:ci .
+          cid=$(docker run -d -p 127.0.0.1:19095:9095 keel-stack-relay:ci)
           for i in $(seq 1 20); do curl -fsS http://127.0.0.1:19095/healthz && break; sleep 1; done
           code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"alerts":[]}' http://127.0.0.1:19095/webhook/alertmanager)
           docker rm -f "$cid" >/dev/null
@@ -58,7 +57,7 @@ jobs:
           test "$code" = "502"
 
   hub-e2e:
-    name: hub e2e (reference compose + relay image)
+    name: hub e2e (test-only components + relay image)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -73,9 +72,9 @@ jobs:
         run: python3 -m pip install --upgrade pyyaml jsonschema
 
       - name: Build the relay image (same Dockerfile as the release)
-        run: docker build -f services/alert-relay/Dockerfile.release --build-arg VERSION=ci -t keel-stack-relay:e2e .
+        run: docker build -f services/alert-relay/Dockerfile --build-arg VERSION=ci -t keel-stack-relay:e2e .
 
-      - name: Quickstart demo with docs/run/docker-compose.yml
+      - name: Demo against already-running components (tests/e2e/docker-compose.yml, test only)
         env:
           KEEL_STACK_RELAY_IMAGE: keel-stack-relay:e2e
         run: bash tests/hub_compose_e2e.sh

@@ -101,6 +101,15 @@ def _no_creds(res: CapResult, what: str, env_hint: list[str], offline: bool) -> 
     return res
 
 
+def _hub_covered(res: CapResult) -> CapResult:
+    """provider keel-stack: the capability is covered by the notification hub (since v0.7.0 there is
+    no bundled self-hosted stack). The hub has its own report: `keel-stack doctor` on a stack.yml with hub:."""
+    res.status, res.verified = "unverified", False
+    res.summary = "由告警通知中枢覆盖（provider keel-stack）：在有 hub: 块的 stack.yml 上运行 keel-stack doctor 检查"
+    res.next_steps.append("在 stack.yml 加 hub: / projects:，再运行 keel-stack build 和 keel-stack doctor（docs/notification-hub-quickstart.md）")
+    return res
+
+
 def _check_uptime(svc: dict[str, Any], eff: dict[str, Any], res: CapResult, clients: Clients) -> CapResult:
     probes = svc["probes"]
     if not probes and svc["kind"] != "api":
@@ -113,10 +122,7 @@ def _check_uptime(svc: dict[str, Any], eff: dict[str, Any], res: CapResult, clie
             res.next_steps.append("如果这是没有 HTTP 端口的后台程序：在 health.yml 写 kind: worker（或 cron），改用心跳判断是否活着")
         return res
     if res.provider == "keel-stack":
-        ok = (eff.get("probes") or {}).get("provider") == "blackbox"
-        res.status, res.verified = ("ok", True) if ok else ("missing", False)
-        res.summary = f"自建 Blackbox 拨测 {len(probes)} 个探针" if ok else "stack.yml 里 probes.provider 不是 blackbox"
-        return res
+        return _hub_covered(res)
     client = clients.betterstack()
     if client is None:
         return _no_creds(res, "BETTERSTACK_API_TOKEN", ["BETTERSTACK_API_TOKEN=<Better Stack → Settings → API tokens>"], clients.offline)
@@ -166,10 +172,7 @@ def _check_notify(svc: dict[str, Any], eff: dict[str, Any], res: CapResult, prov
 
 def _check_errors(svc: dict[str, Any], eff: dict[str, Any], res: CapResult, clients: Clients, prov_cfg: dict[str, Any], notify_cfg: dict[str, Any]) -> CapResult:
     if res.provider == "keel-stack":
-        ok = (eff.get("errors") or {}).get("provider") == "glitchtip"
-        res.status, res.verified = ("ok", True) if ok else ("missing", False)
-        res.summary = "自建 GlitchTip" if ok else "stack.yml 里 errors.provider 不是 glitchtip"
-        return res
+        return _hub_covered(res)
     slug = str(prov_cfg.get("project") or svc["name"])
     client = clients.sentry(str(prov_cfg.get("organization") or ""))
     if client is None:
@@ -211,7 +214,7 @@ def _check_errors(svc: dict[str, Any], eff: dict[str, Any], res: CapResult, clie
         if tag:
             res.next_steps.append(f"在应用里设置 SENTRY_DSN，并让每个事件带上 tag {tag[0]}={tag[1]}（例如 Sentry SDK 的 server_name 或 initial scope tags），部署后再跑 doctor")
         else:
-            res.next_steps.append("在应用里设置 SENTRY_DSN（starters/ 已内置 Sentry SDK），部署后再跑 doctor")
+            res.next_steps.append("在应用里设置 SENTRY_DSN，部署后再跑 doctor")
     return res
 
 
@@ -221,10 +224,7 @@ def _check_heartbeat(svc: dict[str, Any], eff: dict[str, Any], res: CapResult, c
         res.status, res.summary = "n/a", "没有声明 heartbeats，不需要"
         return res
     if res.provider == "keel-stack":
-        ok = bool((eff.get("collectors") or {}).get("cron_heartbeat"))
-        res.status, res.verified = ("ok", True) if ok else ("missing", False)
-        res.summary = "自建心跳指标告警" if ok else "stack.yml 里 collectors.cron_heartbeat 没打开"
-        return res
+        return _hub_covered(res)
     client = clients.betterstack()
     if client is None:
         return _no_creds(res, "BETTERSTACK_API_TOKEN", ["BETTERSTACK_API_TOKEN=<Better Stack → Settings → API tokens>"], clients.offline)
@@ -245,10 +245,7 @@ def _check_heartbeat(svc: dict[str, Any], eff: dict[str, Any], res: CapResult, c
 
 def _check_deploy_markers(svc: dict[str, Any], eff: dict[str, Any], res: CapResult, clients: Clients, errors_cfg: dict[str, Any]) -> CapResult:
     if res.provider == "keel-stack":
-        ok = bool((eff.get("grafana") or {}).get("enabled", True))
-        res.status, res.verified = ("ok", True) if ok else ("missing", False)
-        res.summary = "自建 Grafana 部署注解（keel Contract B）" if ok else "Grafana 没启用"
-        return res
+        return _hub_covered(res)
     slug = str(errors_cfg.get("project") or svc["name"])
     client = clients.sentry(str(errors_cfg.get("organization") or ""))
     if client is None:

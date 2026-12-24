@@ -171,23 +171,12 @@ def _normalize_providers(raw: dict[str, Any] | None) -> dict[str, dict[str, Any]
 
 
 def _infer_provider(capname: str, decl: dict[str, Any], stack_eff: dict[str, Any]) -> str | None:
-    """Best-effort provider for an undeclared capability, from the self-hosted stack config."""
-    if capname == "uptime" and decl.get("probes") and (stack_eff.get("probes") or {}).get("provider") == "blackbox":
-        return "keel-stack"
-    if capname == "errors":
-        prov = (stack_eff.get("errors") or {}).get("provider")
-        if prov == "glitchtip":
-            return "keel-stack"
-        if prov in ("sentry-saas", "sentry-external"):
-            return "sentry"
+    """Best-effort provider for an undeclared capability. Only notify has a stack-wide default
+    (stack.yml `notify.provider`); the self-hosted stack inference was removed in v0.7.0."""
     if capname == "notify":
         prov = (stack_eff.get("notify") or {}).get("provider")
         if prov in ("feishu", "slack", "pagerduty", "webhook"):
             return str(prov)
-    if capname == "heartbeat" and decl.get("heartbeats") and (stack_eff.get("collectors") or {}).get("cron_heartbeat"):
-        return "keel-stack"
-    if capname == "deploy_markers" and (decl.get("context") or {}).get("deploy_markers"):
-        return "keel-stack"
     return None
 
 

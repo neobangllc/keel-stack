@@ -1,3 +1,3 @@
-"""keel-stack: Pluggable, cloud-agnostic Docker runtime health and observability framework."""
+"""keel-stack: connect the services a team already runs (alert notification hub, hosted providers)."""
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"

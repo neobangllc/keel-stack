@@ -173,7 +173,7 @@ def main() -> int:
             with tempfile.TemporaryDirectory(prefix="keel-doctor-worker-") as wd:
                 wdir = pathlib.Path(wd)
                 wstack = {
-                    "version": 1, "presets": ["minimal"],
+                    "version": 1,
                     "providers": {"uptime": "betterstack", "errors": "sentry", "heartbeat": "betterstack", "notify": "feishu"},
                     "services": [{"name": "cron-worker", "tier": "standard", "level": "L2", "heartbeats": [{"name": "tick", "max_age": "15m"}]}],
                 }
@@ -216,7 +216,7 @@ def main() -> int:
                 state.sentry_rules["mono"] = [mv_rule("component", "api")]
                 state.sentry_tag_values[("mono", "component")] = ["api"]
                 gstack = {
-                    "version": 1, "presets": ["minimal"],
+                    "version": 1,
                     "providers": {"errors": {"provider": "sentry", "project": "mono", "tag_key": "component"},
                                   "notify": {"provider": "feishu", "relay_url": "https://relay.example.com"}},
                     "services": [{"name": n, "tier": "critical", "level": "L1", "probes": {"readiness": f"https://{n}.example.com/"}} for n in ("api", "jobs")],
@@ -244,18 +244,17 @@ def main() -> int:
             check("rejected token -> unverified with a clear message", be["status"] == "unverified" and "SENTRY_AUTH_TOKEN" in be["summary"], be["summary"])
             state.reject_tokens = False
 
-            # Self-hosted (free) option: declaration/config checks only
+            # provider keel-stack (covered by the notification hub since v0.7.0): pointed at the hub report
             (tdir / "stack.yml").write_text(
-                yaml.safe_dump({"version": 1, "presets": ["full-oss"], "services": [{"name": "api", "tier": "critical", "level": "L1", "probes": {"readiness": "https://api.example.com/readyz"}}]}),
+                yaml.safe_dump({"version": 1, "services": [{"name": "api", "tier": "critical", "level": "L1", "probes": {"readiness": "https://api.example.com/readyz"},
+                                                             "providers": {"uptime": "keel-stack", "errors": "keel-stack", "notify": "feishu"}}]}),
                 encoding="utf-8",
             )
             rep_self = json.loads(run(["doctor", "--json"], tdir, env).stdout)
             a = by_cap(rep_self, "api")
             check(
-                "self-hosted stack: uptime/errors inferred keel-stack and ok; L2 reached (no heartbeats declared)",
-                a["uptime"]["provider"] == "keel-stack" and a["uptime"]["status"] == "ok"
-                and a["errors"]["provider"] == "keel-stack" and a["errors"]["status"] == "ok"
-                and rep_self["services"][0]["achieved_level"] == "L2",
+                "provider keel-stack: unverified, pointing at the notification hub doctor",
+                a["uptime"]["status"] == "unverified" and a["errors"]["status"] == "unverified" and "hub" in a["uptime"]["summary"],
                 json.dumps(a, ensure_ascii=False)[:500],
             )
     finally:

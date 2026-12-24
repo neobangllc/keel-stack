@@ -14,7 +14,7 @@ from typing import Any
 
 from ..config import load_raw_yaml, validate_against_schema
 from ..credentials import Credentials
-from ..renderers import sync_to_disk
+from .files import sync_to_disk
 from .build import build_files
 from .model import SEVERITIES, Hub, load_hub
 from .targets import TARGETS
@@ -74,8 +74,29 @@ def cmd_build(args: argparse.Namespace) -> int:
         return 0
     print(f"built {out} (target {hub.target}): {len(diff['created'])} created, {len(diff['updated'])} updated, {len(diff['removed'])} removed, {len(diff['unchanged'])} unchanged")
     print(f"  projects: {len(hub.projects)}  resources: {len(hub.resources)}  event mappings: {len(hub.mappings)}  routes: {', '.join(hub.routes)}")
-    print(f"  next: run the components with these files ({out / 'RUNNING.md'}; reference setups: docs/notification-hub-run.md)")
+    print(f"  next: mount / merge these files into your running components ({out / 'RUNNING.md'}; docs/notification-hub-run.md)")
+    if getattr(args, "reload", False) or hub.admin.get("reload"):
+        return reload_components(hub, args)
     return 0
+
+
+def reload_components(hub: Hub, args: argparse.Namespace) -> int:
+    """POST /-/reload to Prometheus, Alertmanager and alert-relay (opt-in: build --reload or hub.admin.reload).
+    Prometheus needs --web.enable-lifecycle. The containers must already see the new files (mounts)."""
+    ep = Endpoints(hub, args)
+    if not ep.reloadable:
+        print("reload: skipped (this target's engine is updated by `keel-stack deploy --yes`)")
+        return 0
+    failed = 0
+    for name, url, headers in (("prometheus", ep.prom, {}), ("alertmanager", ep.am, ep.am_headers), ("alert-relay", ep.relay, ep.relay_headers)):
+        if not url:
+            continue
+        code, body = http("POST", f"{url}/-/reload", None, headers)
+        ok = code == 200
+        failed += 0 if ok else 1
+        hint = "" if ok else (" (start Prometheus with --web.enable-lifecycle)" if name == "prometheus" and code in (403, 405) else f" {str(body)[:120]}")
+        print(f"  {'✓' if ok else '✗'} reload {name} ({url}): HTTP {code}{hint}")
+    return 1 if failed else 0
 
 
 def cmd_deploy(args: argparse.Namespace) -> int:
@@ -109,10 +130,12 @@ class Endpoints:
         env = Credentials(None, hub.base_dir)
         self.env = env
         api = TARGETS[hub.target].api(hub, env)
-        self.am = (getattr(args, "alertmanager_url", None) or api["alertmanager"]).rstrip("/")
+        admin = hub.admin
+        self.am = (getattr(args, "alertmanager_url", None) or admin.get("alertmanager_url") or api["alertmanager"]).rstrip("/")
         self.am_ready = str(api.get("alertmanager_ready") or "/-/ready")
-        self.prom = (getattr(args, "prometheus_url", None) or api["prometheus"] or "").rstrip("/")
-        self.relay = (getattr(args, "relay_url", None) or "http://127.0.0.1:9095").rstrip("/")
+        self.prom = (getattr(args, "prometheus_url", None) or (admin.get("prometheus_url") if api["prometheus"] else "") or api["prometheus"] or "").rstrip("/")
+        self.relay = (getattr(args, "relay_url", None) or admin.get("relay_url") or "http://127.0.0.1:9095").rstrip("/")
+        self.reloadable = bool(api.get("reloadable", True))
         self.am_headers: dict[str, str] = dict(api.get("alertmanager_headers") or {})
         tok = env.env_value(hub.relay_token_env)
         self.relay_headers = {"Authorization": f"Bearer {tok}"} if tok else {}
@@ -137,6 +160,130 @@ def http(method: str, url: str, body: Any = None, headers: dict[str, str] | None
 
 def _iso(ts: float) -> str:
     return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _split_matchers(body: str) -> list[str]:
+    out, cur, quoted, esc = [], "", False, False
+    for ch in body:
+        if esc:
+            cur += ch
+            esc = False
+            continue
+        if ch == "\\":
+            cur += ch
+            esc = True
+            continue
+        if ch == '"':
+            quoted = not quoted
+        if ch == "," and not quoted:
+            out.append(cur)
+            cur = ""
+            continue
+        cur += ch
+    if cur:
+        out.append(cur)
+    return [m for m in out if m]
+
+
+def normalize_promql(expr: Any) -> str:
+    """Whitespace-free PromQL with label matchers sorted, the way Prometheus reports loaded rules."""
+    import re
+
+    text = "".join(str(expr or "").split())
+    return re.sub(r"\{([^{}]*)\}", lambda m: "{" + ",".join(sorted(_split_matchers(m.group(1)))) + "}", text)
+
+
+_DUR_UNITS = {"ms": 0.001, "s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800, "y": 31536000}
+
+
+def _dur_seconds(v: Any) -> Any:
+    import re
+
+    if not isinstance(v, str) or not re.fullmatch(r"(\d+(ms|[smhdwy]))+", v):
+        return v
+    return sum(int(n) * _DUR_UNITS[u] for n, u in re.findall(r"(\d+)(ms|[smhdwy])", v))
+
+
+def _norm_am(node: Any) -> Any:
+    """Alertmanager reports its config normalized (24h -> 1d, sorted matchers, explicit continue: false)."""
+    if isinstance(node, dict):
+        out = {}
+        for k, v in node.items():
+            if k == "continue" and v is False:
+                continue
+            if k in ("matchers", "source_matchers", "target_matchers", "equal", "group_by") and isinstance(v, list):
+                out[k] = sorted(str(x).replace(" ", "") for x in v)
+            elif k == "routes":
+                out[k] = [_norm_am(x) for x in v or []]
+            else:
+                out[k] = _dur_seconds(v) if k.endswith(("_wait", "_interval")) else v
+        return out
+    return node
+
+
+def _route_in_tree(want: dict[str, Any], node: dict[str, Any]) -> bool:
+    if all(node.get(k) == v for k, v in want.items() if k != "routes"):
+        return True
+    return any(_route_in_tree(want, child) for child in node.get("routes") or [])
+
+
+def consistency(hub: Hub, ep: Endpoints, out: pathlib.Path, comp: dict[str, bool]) -> list[dict[str, Any]]:
+    """Do the running components use the configs in generated/hub? (rules loaded, routes merged, relay config current)."""
+    import hashlib
+
+    import yaml
+
+    res: list[dict[str, Any]] = []
+    rules_file = out / "prometheus/rules/hub.rules.yml"
+    if not rules_file.is_file():
+        return [{"component": "generated/hub", "ok": False, "detail": "not built: run keel-stack build"}]
+    norm = normalize_promql
+
+    want_rules = {(g["name"], r["alert"], norm(r["expr"])) for g in yaml.safe_load(rules_file.read_text())["groups"] for r in g["rules"]}
+    if ep.prom and comp.get("prometheus"):
+        code, body = http("GET", f"{ep.prom}/api/v1/rules")
+        have = set()
+        if code == 200 and isinstance(body, dict):
+            for g in (body.get("data") or {}).get("groups") or []:
+                for r in g.get("rules") or []:
+                    if r.get("type") == "alerting":
+                        have.add((g.get("name"), r.get("name"), norm(r.get("query"))))
+        missing = {w for w in want_rules if w not in have}
+        res.append({"component": "prometheus", "ok": not missing,
+                    "detail": f"{len(want_rules)} hub rules loaded" if not missing else f"{len(missing)}/{len(want_rules)} hub rules not loaded or different (mount rules/, then reload)"})
+        prom_file = out / "prometheus/prometheus.yml"
+        if prom_file.is_file():
+            want_jobs = {j["job_name"] for j in yaml.safe_load(prom_file.read_text()).get("scrape_configs") or []}
+            code, body = http("GET", f"{ep.prom}/api/v1/status/config")
+            loaded = yaml.safe_load((body.get("data") or {}).get("yaml") or "{}") if code == 200 and isinstance(body, dict) else {}
+            have_jobs = {j.get("job_name") for j in (loaded or {}).get("scrape_configs") or []}
+            miss = sorted(want_jobs - have_jobs)
+            res.append({"component": "prometheus scrape", "ok": not miss, "detail": "all hub scrape jobs configured" if not miss else f"missing jobs: {', '.join(miss)}"})
+    am_file = out / "alertmanager/alertmanager.yml"
+    if am_file.is_file() and comp.get("alertmanager"):
+        want = yaml.safe_load(am_file.read_text())
+        code, body = http("GET", f"{ep.am}/api/v2/status", headers=ep.am_headers)
+        loaded = yaml.safe_load(((body.get("config") or {}).get("original")) or "{}") if code == 200 and isinstance(body, dict) else {}
+        loaded = loaded or {}
+        have_recv = {r.get("name") for r in loaded.get("receivers") or []}
+        miss_recv = sorted({r["name"] for r in want.get("receivers") or []} - have_recv)
+        loaded_tree = _norm_am(loaded.get("route") or {})
+        miss_routes = [r.get("receiver") for r in want["route"].get("routes") or [] if not _route_in_tree(_norm_am(r), loaded_tree)]
+        have_inhibit = [_norm_am(i) for i in loaded.get("inhibit_rules") or []]
+        miss_inhibit = sum(1 for i in want.get("inhibit_rules") or [] if _norm_am(i) not in have_inhibit)
+        ok = not (miss_recv or miss_routes or miss_inhibit)
+        detail = "routes, receivers and inhibit rules match" if ok else (
+            f"missing receivers {miss_recv or '-'}, routes {miss_routes or '-'}, {miss_inhibit} inhibit rule(s) (merge alertmanager.yml, then reload)")
+        res.append({"component": "alertmanager", "ok": ok, "detail": detail})
+    relay_file = out / "relay/config.json"
+    if relay_file.is_file() and comp.get("alert-relay"):
+        code, body = http("GET", f"{ep.relay}/healthz")
+        want_sha = hashlib.sha256(relay_file.read_bytes()).hexdigest()
+        have_sha = (body or {}).get("config_sha256") if isinstance(body, dict) else ""
+        ok = have_sha == want_sha
+        res.append({"component": "alert-relay", "ok": ok, "detail": "running the current relay/config.json" if ok else
+                    ("an older relay image (no config_sha256)" if not have_sha else "running a different relay/config.json (mount the new one, then reload or restart)")})
+    return res
 
 
 def relay_counts(ep: Endpoints) -> dict[str, float]:
@@ -210,6 +357,8 @@ def hub_doctor(args: argparse.Namespace) -> int:
         for k, ok in comp.items():
             if not ok:
                 problems.append(f"{k} is not reachable")
+        report["consistency"] = consistency(hub, ep, out_dir_for(cfg_path), comp)
+        problems += [f"{c['component']}: {c['detail']}" for c in report["consistency"] if c["ok"] is False]
 
     def ingest_count(mapping: str) -> int:
         return int(sum(v for k, v in counts.items() if k.startswith("keel_hub_ingest_total") and f'mapping="{mapping}"' in k and 'result="accepted"' in k))
@@ -261,6 +410,8 @@ def hub_doctor(args: argparse.Namespace) -> int:
             print(f"  - {s['name']} ({s['provider']}): {s['detail']}")
         if live:
             print("\n组件: " + "  ".join(f"{'✅' if ok else '❌'} {k}" for k, ok in report["components"].items()))
+            for c in report.get("consistency") or []:
+                print(f"  {'✅' if c['ok'] else '❌'} {c['component']}: {c['detail']}")
         for w in hub.warnings:
             print(f"  ⚠ {w}")
         print("\n" + ("没有问题。" if not problems else "需要处理：\n" + "\n".join(f"  ❌ {p}" for p in problems)))
@@ -420,10 +571,12 @@ def add_endpoint_args(p: argparse.ArgumentParser) -> None:
 
 
 def register(sub: Any) -> None:
-    p = sub.add_parser("build", help="Notification hub: generate Prometheus, Alertmanager, exporter, relay and Compose config from stack.yml (hub:) into generated/hub/")
+    p = sub.add_parser("build", help="Notification hub: generate native configs for your Prometheus, Alertmanager, exporters and alert-relay into generated/hub/")
     p.add_argument("--config", default="stack.yml", help="Path to stack.yml")
     p.add_argument("--out", help="Output directory (default: generated/hub next to stack.yml)")
     p.add_argument("--check", action="store_true", help="Exit 1 if the output is out of date (CI)")
+    p.add_argument("--reload", action="store_true", help="After writing, POST /-/reload to Prometheus, Alertmanager and alert-relay (hub.admin URLs)")
+    add_endpoint_args(p)
     p.set_defaults(func=cmd_build)
 
     p = sub.add_parser("deploy", help="Notification hub, grafana-cloud target: upload rules + Alertmanager config (dry-run unless --yes). keel-stack does not start containers")

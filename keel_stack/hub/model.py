@@ -84,6 +84,7 @@ class Hub:
     relay_token_env: str = "ALERT_RELAY_WEBHOOK_TOKEN"
     endpoints: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_ENDPOINTS))
     secrets_dir: str = "/run/secrets"
+    admin: dict[str, Any] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -461,6 +462,7 @@ def load_hub(raw: dict[str, Any], base_dir: pathlib.Path) -> Hub:
         warnings=warnings,
         endpoints=endpoints,
         secrets_dir=str(h.get("secrets_dir") or "/run/secrets").rstrip("/"),
+        admin=dict(h.get("admin") or {}),
     )
     if target in TARGETS:
         errors.extend(TARGETS[target].config_errors(hub))

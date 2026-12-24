@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=../.keel-stack/schema.json
-# Startup setup: hosted services for every capability. No presets = hosted-only
-# mode: `keel-stack sync` renders only alert-relay (it turns Sentry alerts into
-# Feishu cards). `keel-stack plan` / `apply` wire Sentry and Better Stack,
+# Startup setup: hosted services for every capability. alert-relay (the published
+# image ghcr.io/brizenchi/keel-stack-relay) turns Sentry alerts into Feishu cards;
+# run it yourself (docs/notification-hub-run.md). `keel-stack plan` / `apply` wire Sentry and Better Stack,
 # `keel-stack doctor` shows the level each service reaches, and
 # `keel-stack verify` proves alerts arrive.
 version: 1

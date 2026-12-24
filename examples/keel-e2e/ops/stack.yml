@@ -3,8 +3,8 @@
 # each service repo's keel.yml generates its ops/health.yml, and
 # health_sources below picks all of them up.
 #
-# No presets = hosted-only mode: `keel-stack sync` renders only alert-relay
-# (it turns Sentry alerts into Feishu cards).
+# alert-relay (the published image ghcr.io/brizenchi/keel-stack-relay, run by you)
+# turns Sentry alerts into Feishu cards.
 version: 1
 name: acme
 

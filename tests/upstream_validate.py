@@ -1,26 +1,15 @@
-#!/usr/bin/env python3
-"""Validate rendered configs with the real upstream binaries.
+"""Validate the generated notification hub configs with the real upstream binaries.
 
-The main suite checks the *shape* of generated files; this script asks the
-actual tools whether they would accept them, using the same versions as the
-images pinned in generated Compose:
-
-  promtool check rules           alerts/rules.yml (vmalert / Prometheus rules)
-  promtool check config          prometheus/prometheus.yml, metrics/scrape.yml
-  amtool check-config            alertmanager/alertmanager.yml
+  promtool check config / rules   prometheus/prometheus.yml, prometheus/rules/hub.rules.yml
+  promtool test rules             a generated unit test per provider module (P0/P1/P2 thresholds)
+  amtool check-config             alertmanager/alertmanager.yml
   blackbox_exporter --config.check  blackbox/blackbox.yml
-  otelcol-contrib validate       otel/otel-collector.yaml
 
-Matrix: every provider combo in tests/test_suite.py, every examples/*.stack.yml,
-and the root stack.yml. Also the notification hub (`keel-stack build`) for examples/notification-hub (both
-deploy targets): promtool check config / rules, amtool, blackbox_exporter, and a
-generated promtool unit test per provider module that checks its P0/P1/P2 thresholds.
-
-Tools are looked up via $PROMTOOL / $AMTOOL / $BLACKBOX_EXPORTER / $OTELCOL or
-on PATH (install pinned copies with tests/install_upstream_tools.sh). A missing
-tool is skipped unless KEEL_STACK_REQUIRE_UPSTREAM=1 (set in CI). A tool whose
-version differs from the rendered image tag is always a failure, so CI pins
-cannot silently drift from the renderer.
+Built from examples/notification-hub (both deploy targets). Tools are looked up via
+$PROMTOOL / $AMTOOL / $BLACKBOX_EXPORTER or on PATH (install pinned copies with
+tests/install_upstream_tools.sh). A missing tool is skipped unless
+KEEL_STACK_REQUIRE_UPSTREAM=1 (set in CI). A tool whose version differs from the pinned
+image in keel_stack/hub/images.py is a failure.
 """
 from __future__ import annotations
 
@@ -39,16 +28,13 @@ sys.path.insert(0, str(REPO_ROOT / "tests"))
 
 import yaml  # noqa: E402
 
-from keel_stack.config import load_raw_yaml, resolve_config  # noqa: E402
-from keel_stack.renderers import render_all, sync_to_disk  # noqa: E402
-from test_suite import PROVIDER_COMBOS  # noqa: E402
+from keel_stack.hub.files import sync_to_disk  # noqa: E402
 
 # tool key -> (env var, binary name, image repository whose tag must match)
 TOOLS: dict[str, tuple[str, str, str]] = {
     "promtool": ("PROMTOOL", "promtool", "prom/prometheus"),
     "amtool": ("AMTOOL", "amtool", "prom/alertmanager"),
     "blackbox": ("BLACKBOX_EXPORTER", "blackbox_exporter", "prom/blackbox-exporter"),
-    "otelcol": ("OTELCOL", "otelcol-contrib", "otel/opentelemetry-collector-contrib"),
 }
 
 PASSED = 0
@@ -84,16 +70,6 @@ def run(cmd: list[str], env: dict[str, str] | None = None) -> tuple[bool, str]:
     # Run outside the repo: otelcol-contrib drops a .cache/ (snowflake OCSP) into cwd.
     proc = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=tempfile.gettempdir())
     return proc.returncode == 0, (proc.stdout + proc.stderr).strip()
-
-
-def matrix() -> list[tuple[str, dict[str, Any], pathlib.Path]]:
-    out: list[tuple[str, dict[str, Any], pathlib.Path]] = [
-        (label, cfg, REPO_ROOT) for label, cfg in PROVIDER_COMBOS
-    ]
-    for ex in sorted((REPO_ROOT / "examples").glob("*.stack.yml")):
-        out.append((f"examples/{ex.name}", load_raw_yaml(ex), ex.parent))
-    out.append(("stack.yml", load_raw_yaml(REPO_ROOT / "stack.yml"), REPO_ROOT))
-    return out
 
 
 def _series(line: str, extra: dict[str, str]) -> tuple[str, str]:
@@ -205,44 +181,6 @@ def main() -> int:
     versions = {key: tool_version(path) for key, path in tools.items()}
     # Images seen across the matrix, by repository -> set of tags.
     image_tags: dict[str, set[str]] = {}
-
-    for label, raw, base_dir in matrix():
-        eff = resolve_config(raw)
-        files, _ = render_all(eff, base_dir)
-        for repo, tag in re.findall(r"image:\s*['\"]?([^\s:'\"]+):([^\s'\"]+)", files["docker-compose.yml"]):
-            image_tags.setdefault(repo, set()).add(tag)
-
-        with tempfile.TemporaryDirectory(prefix="keel-stack-upstream-") as td:
-            gen = pathlib.Path(td) / "generated"
-            sync_to_disk(files, gen, check_only=False)
-
-            def present(rel: str) -> pathlib.Path | None:
-                p = gen / rel
-                return p if p.is_file() else None
-
-            if "promtool" in tools:
-                if rules := present("alerts/rules.yml"):
-                    ok, out = run([tools["promtool"], "check", "rules", str(rules)])
-                    check(f"[{label}] promtool check rules", ok, out)
-                for rel in ("prometheus/prometheus.yml", "metrics/scrape.yml"):
-                    if cfg := present(rel):
-                        ok, out = run([tools["promtool"], "check", "config", "--syntax-only", str(cfg)])
-                        check(f"[{label}] promtool check config {rel}", ok, out)
-            if "amtool" in tools and (am := present("alertmanager/alertmanager.yml")):
-                ok, out = run([tools["amtool"], "check-config", str(am)])
-                check(f"[{label}] amtool check-config", ok, out)
-            if "blackbox" in tools and (bb := present("blackbox/blackbox.yml")):
-                ok, out = run([tools["blackbox"], "--config.check", f"--config.file={bb}"])
-                check(f"[{label}] blackbox_exporter --config.check", ok, out)
-            if "otelcol" in tools and (oc := present("otel/otel-collector.yaml")):
-                # Secrets come from .env at runtime; some exporters (datadog) reject an
-                # empty key at validate time, so give every referenced var a placeholder.
-                env_vars = set(re.findall(r"\$\{env:([A-Za-z_][A-Za-z0-9_]*)", oc.read_text(encoding="utf-8")))
-                # sigv4auth (aws-amp) resolves AWS credentials at startup, so stub those too.
-                env_vars |= {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
-                env = {**os.environ, **{v: "placeholder" for v in env_vars if not os.environ.get(v)}}
-                ok, out = run([tools["otelcol"], "validate", f"--config={oc}"], env)
-                check(f"[{label}] otelcol-contrib validate", ok, out)
 
     # Notification hub: build the examples (both deploy targets) and validate the output,
     # then check every provider module's thresholds with promtool unit tests.
