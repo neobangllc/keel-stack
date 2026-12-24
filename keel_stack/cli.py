@@ -605,6 +605,10 @@ def _docker_running_status(eff: dict[str, Any], base_dir: pathlib.Path, out_dir:
 
 def cmd_doctor(args: argparse.Namespace) -> int:
     from .doctor import diagnose, exit_code, render_text, to_json
+    from .hub.cli_hub import has_hub, hub_doctor
+
+    if has_hub(args.config) and not getattr(args, "health", False):
+        return hub_doctor(args)
 
     cfg_path = pathlib.Path(args.config).resolve()
     if not cfg_path.is_file():
@@ -627,6 +631,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
+    from .hub.cli_hub import has_hub, hub_verify
+
+    if has_hub(args.config) and not getattr(args, "health", False):
+        return hub_verify(args)
     from .verify import render_text as verify_text
     from .verify import run_verify
     from .verify import to_json as verify_json
@@ -929,6 +937,10 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["missing", "partial", "unverified"],
         help="Exit 1 if a capability required by the target level is at or below this status (for CI)",
     )
+    p_dr.add_argument("--health", action="store_true", help="With a hub: block, run the service health checkup (L0-L3) instead of the hub report")
+    from .hub.cli_hub import add_endpoint_args, register as register_hub
+
+    add_endpoint_args(p_dr)
     p_dr.set_defaults(func=cmd_doctor)
 
     # verify
@@ -940,7 +952,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_vf.add_argument("--timeout", type=float, default=90.0, help="Seconds to wait for each confirmation (default 90)")
     p_vf.add_argument("--hold", type=float, default=60.0, help="Seconds before auto-resolving the uptime test incident (default 60)")
     p_vf.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+    p_vf.add_argument("--health", action="store_true", help="With a hub: block, run the service health verify instead of the hub drill")
+    p_vf.add_argument("--severity", help="Hub drill: which severities (default P0,P1,P2)")
+    p_vf.add_argument("--flush-digest", action="store_true", help="Hub drill: send the P2 digest right away")
+    p_vf.add_argument("--keep", action="store_true", help="Hub drill: do not resolve the test alerts afterwards")
+    add_endpoint_args(p_vf)
     p_vf.set_defaults(func=cmd_verify)
+    register_hub(sub)
 
     # setup
     p_pl = sub.add_parser("plan", help="Compare the YAML with each provider's real state: what is missing, what apply would create or change (read-only)")

@@ -202,7 +202,7 @@ def section_relay() -> None:
         },
         "severity_routes": {"P0": "p0_prod", "P1": "p1_ops", "P2": "p2_digest"},
         "digest": {"mode": "relay", "route": "p2_digest", "at": "09:00", "timezone": "Asia/Shanghai"},
-        "ingest": {"alertmanager_url": rec.url, "mappings": maps, "lookups": {"resources.by_project_ref": {"abcdefghijklmnopqrst": "supabase-main"}}},
+        "ingest": {"alertmanager_url": rec.url, "mappings": maps, "lookups": {"resources.by_id": {"abcdefghijklmnopqrst": "supabase-main"}}},
         "heartbeats": {"nightly-export": {"project": "nichepop"}},
     })
     os.environ.update({

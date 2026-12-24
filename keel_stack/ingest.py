@@ -16,6 +16,9 @@ routes them back to the relay's /webhook/alertmanager.
 from __future__ import annotations
 
 import datetime
+import email
+import email.policy
+import email.utils
 import fnmatch
 import hashlib
 import hmac
@@ -285,3 +288,45 @@ def validate_mapping(m: dict[str, Any]) -> list[str]:
         if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", str(key)):
             errs.append(f"{label}: invalid label name {key!r}")
     return errs
+
+
+EMAIL_TEXT_MAX = 20000
+
+
+def parse_raw_email(raw: bytes) -> dict[str, str]:
+    """RFC 5322 message -> the unified email ingest body (from, subject, text, received_at, auth)."""
+    msg = email.message_from_bytes(raw, policy=email.policy.default)
+    text = ""
+    body = msg.get_body(preferencelist=("plain", "html")) if msg.is_multipart() else msg
+    if body is not None:
+        try:
+            text = body.get_content()
+        except (LookupError, KeyError, UnicodeDecodeError):
+            payload = body.get_payload(decode=True) or b""
+            text = payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else str(payload)
+        if body.get_content_subtype() == "html":
+            text = re.sub(r"<[^>]+>", " ", text)
+    received = ""
+    if msg.get("Date"):
+        try:
+            received = email.utils.parsedate_to_datetime(str(msg["Date"])).astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (TypeError, ValueError):
+            received = ""
+    return {
+        "from": str(msg.get("From") or ""),
+        "subject": str(msg.get("Subject") or ""),
+        "text": re.sub(r"\s+\n", "\n", text or "")[:EMAIL_TEXT_MAX],
+        "received_at": received,
+        "auth": " ".join(str(v) for v in msg.get_all("Authentication-Results") or []),
+    }
+
+
+def normalize_email_body(body: dict[str, Any]) -> dict[str, str]:
+    """Unified email ingest body. Any email source (Worker, IMAP, forwarding service) produces this."""
+    return {
+        "from": _text(body.get("from")),
+        "subject": _text(body.get("subject")),
+        "text": _text(body.get("text"))[:EMAIL_TEXT_MAX],
+        "received_at": _text(body.get("received_at")),
+        "auth": _text(body.get("auth")),
+    }

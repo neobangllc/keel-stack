@@ -5,7 +5,9 @@
   "description": "Single declarative configuration for pluggable, cloud-agnostic Docker runtime health and full-stack observability.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version"],
+  "required": [
+    "version"
+  ],
   "properties": {
     "version": {
       "type": "integer",
@@ -78,7 +80,10 @@
       "properties": {
         "provider": {
           "type": "string",
-          "enum": ["none", "caddy"],
+          "enum": [
+            "none",
+            "caddy"
+          ],
           "default": "none"
         },
         "domain": {
@@ -153,10 +158,16 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": { "type": "boolean", "default": true },
+            "enabled": {
+              "type": "boolean",
+              "default": true
+            },
             "drop_attributes": {
               "type": "array",
-              "items": { "type": "string", "minLength": 1 },
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
               "default": [
                 "tenant_id",
                 "user_id",
@@ -173,10 +184,16 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": { "type": "boolean", "default": true },
+            "enabled": {
+              "type": "boolean",
+              "default": true
+            },
             "redact_keys": {
               "type": "array",
-              "items": { "type": "string", "minLength": 1 },
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
               "default": [
                 "authorization",
                 "cookie",
@@ -198,10 +215,26 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": { "type": "boolean", "default": true },
-            "decision_wait": { "type": "string", "pattern": "^[0-9]+(s|m)$", "default": "10s" },
-            "slow_threshold_ms": { "type": "integer", "minimum": 1, "default": 1000 },
-            "normal_sample_percentage": { "type": "number", "minimum": 0, "maximum": 100, "default": 10 }
+            "enabled": {
+              "type": "boolean",
+              "default": true
+            },
+            "decision_wait": {
+              "type": "string",
+              "pattern": "^[0-9]+(s|m)$",
+              "default": "10s"
+            },
+            "slow_threshold_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1000
+            },
+            "normal_sample_percentage": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100,
+              "default": 10
+            }
           }
         }
       }
@@ -211,11 +244,29 @@
       "additionalProperties": false,
       "description": "Grafana presentation & unified alerting bus.",
       "properties": {
-        "enabled": { "type": "boolean", "default": true },
-        "image": { "type": "string", "default": "grafana/grafana-oss:11.3.1" },
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 3000 },
-        "mem_limit": { "type": "string", "pattern": "^[0-9]+[kmgKMG]$", "default": "384m" },
-        "org_name": { "type": "string", "default": "keel-stack" }
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "image": {
+          "type": "string",
+          "default": "grafana/grafana-oss:11.3.1"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 3000
+        },
+        "mem_limit": {
+          "type": "string",
+          "pattern": "^[0-9]+[kmgKMG]$",
+          "default": "384m"
+        },
+        "org_name": {
+          "type": "string",
+          "default": "keel-stack"
+        }
       }
     },
     "metrics": {
@@ -241,14 +292,43 @@
           "default": "30d",
           "description": "Hard retention period for local metrics storage (required for local providers)."
         },
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 8428 },
-        "mem_limit": { "type": "string", "pattern": "^[0-9]+[kmgKMG]$", "default": "512m" },
-        "vmalert_mem_limit": { "type": "string", "pattern": "^[0-9]+[kmgKMG]$", "default": "192m" },
-        "scrape_interval": { "type": "string", "pattern": "^[0-9]+(s|m)$", "default": "15s" },
-        "external_endpoint": { "type": "string", "default": "" },
-        "external_headers_env": { "type": "string", "default": "EXTERNAL_METRICS_AUTH_HEADER" },
-        "aws_region": { "type": "string", "default": "us-east-1" },
-        "datadog_site": { "type": "string", "default": "datadoghq.com" }
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 8428
+        },
+        "mem_limit": {
+          "type": "string",
+          "pattern": "^[0-9]+[kmgKMG]$",
+          "default": "512m"
+        },
+        "vmalert_mem_limit": {
+          "type": "string",
+          "pattern": "^[0-9]+[kmgKMG]$",
+          "default": "192m"
+        },
+        "scrape_interval": {
+          "type": "string",
+          "pattern": "^[0-9]+(s|m)$",
+          "default": "15s"
+        },
+        "external_endpoint": {
+          "type": "string",
+          "default": ""
+        },
+        "external_headers_env": {
+          "type": "string",
+          "default": "EXTERNAL_METRICS_AUTH_HEADER"
+        },
+        "aws_region": {
+          "type": "string",
+          "default": "us-east-1"
+        },
+        "datadog_site": {
+          "type": "string",
+          "default": "datadoghq.com"
+        }
       }
     },
     "traces": {
@@ -275,11 +355,29 @@
           "default": "7d",
           "description": "Hard retention period for local trace storage."
         },
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 3200 },
-        "mem_limit": { "type": "string", "pattern": "^[0-9]+[kmgKMG]$", "default": "512m" },
-        "external_endpoint": { "type": "string", "default": "" },
-        "external_headers_env": { "type": "string", "default": "EXTERNAL_TRACES_AUTH_HEADER" },
-        "datadog_site": { "type": "string", "default": "datadoghq.com" }
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 3200
+        },
+        "mem_limit": {
+          "type": "string",
+          "pattern": "^[0-9]+[kmgKMG]$",
+          "default": "512m"
+        },
+        "external_endpoint": {
+          "type": "string",
+          "default": ""
+        },
+        "external_headers_env": {
+          "type": "string",
+          "default": "EXTERNAL_TRACES_AUTH_HEADER"
+        },
+        "datadog_site": {
+          "type": "string",
+          "default": "datadoghq.com"
+        }
       }
     },
     "logs": {
@@ -305,13 +403,37 @@
           "default": "14d",
           "description": "Hard retention period for local log storage (Loki compactor / ClickHouse TTL)."
         },
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 3100 },
-        "mem_limit": { "type": "string", "pattern": "^[0-9]+[kmgKMG]$", "default": "512m" },
-        "external_endpoint": { "type": "string", "default": "" },
-        "external_headers_env": { "type": "string", "default": "EXTERNAL_LOGS_AUTH_HEADER" },
-        "aliyun_project": { "type": "string", "default": "" },
-        "aliyun_logstore": { "type": "string", "default": "" },
-        "datadog_site": { "type": "string", "default": "datadoghq.com" }
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 3100
+        },
+        "mem_limit": {
+          "type": "string",
+          "pattern": "^[0-9]+[kmgKMG]$",
+          "default": "512m"
+        },
+        "external_endpoint": {
+          "type": "string",
+          "default": ""
+        },
+        "external_headers_env": {
+          "type": "string",
+          "default": "EXTERNAL_LOGS_AUTH_HEADER"
+        },
+        "aliyun_project": {
+          "type": "string",
+          "default": ""
+        },
+        "aliyun_logstore": {
+          "type": "string",
+          "default": ""
+        },
+        "datadog_site": {
+          "type": "string",
+          "default": "datadoghq.com"
+        }
       }
     },
     "errors": {
@@ -329,14 +451,45 @@
           ],
           "default": "none"
         },
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 8000 },
-        "retention_days": { "type": "integer", "minimum": 1, "default": 30 },
-        "mem_limit": { "type": "string", "pattern": "^[0-9]+[kmgKMG]$", "default": "512m" },
-        "worker_mem_limit": { "type": "string", "pattern": "^[0-9]+[kmgKMG]$", "default": "384m" },
-        "postgres_mem_limit": { "type": "string", "pattern": "^[0-9]+[kmgKMG]$", "default": "256m" },
-        "redis_mem_limit": { "type": "string", "pattern": "^[0-9]+[kmgKMG]$", "default": "128m" },
-        "external_dsn_env": { "type": "string", "default": "SENTRY_DSN" },
-        "external_url": { "type": "string", "default": "" }
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 8000
+        },
+        "retention_days": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 30
+        },
+        "mem_limit": {
+          "type": "string",
+          "pattern": "^[0-9]+[kmgKMG]$",
+          "default": "512m"
+        },
+        "worker_mem_limit": {
+          "type": "string",
+          "pattern": "^[0-9]+[kmgKMG]$",
+          "default": "384m"
+        },
+        "postgres_mem_limit": {
+          "type": "string",
+          "pattern": "^[0-9]+[kmgKMG]$",
+          "default": "256m"
+        },
+        "redis_mem_limit": {
+          "type": "string",
+          "pattern": "^[0-9]+[kmgKMG]$",
+          "default": "128m"
+        },
+        "external_dsn_env": {
+          "type": "string",
+          "default": "SENTRY_DSN"
+        },
+        "external_url": {
+          "type": "string",
+          "default": ""
+        }
       }
     },
     "probes": {
@@ -346,32 +499,68 @@
       "properties": {
         "provider": {
           "type": "string",
-          "enum": ["blackbox", "uptime-kuma", "none"],
+          "enum": [
+            "blackbox",
+            "uptime-kuma",
+            "none"
+          ],
           "default": "blackbox"
         },
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 9115 },
-        "mem_limit": { "type": "string", "pattern": "^[0-9]+[kmgKMG]$", "default": "128m" },
-        "tls_expiry_warn_days": { "type": "integer", "minimum": 1, "default": 14 },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 9115
+        },
+        "mem_limit": {
+          "type": "string",
+          "pattern": "^[0-9]+[kmgKMG]$",
+          "default": "128m"
+        },
+        "tls_expiry_warn_days": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 14
+        },
         "targets": {
           "type": "array",
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["name", "url"],
+            "required": [
+              "name",
+              "url"
+            ],
             "properties": {
-              "name": { "type": "string", "minLength": 1 },
-              "url": { "type": "string", "minLength": 1 },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1
+              },
               "module": {
                 "type": "string",
-                "enum": ["http_2xx", "tcp_connect"],
+                "enum": [
+                  "http_2xx",
+                  "tcp_connect"
+                ],
                 "default": "http_2xx"
               },
               "severity": {
                 "type": "string",
-                "enum": ["P0", "P1", "P2"],
+                "enum": [
+                  "P0",
+                  "P1",
+                  "P2"
+                ],
                 "default": "P0"
               },
-              "route": { "type": "string", "default": "p0_prod" }
+              "route": {
+                "type": "string",
+                "default": "p0_prod"
+              }
             }
           }
         }
@@ -384,17 +573,45 @@
       "properties": {
         "provider": {
           "type": "string",
-          "enum": ["feishu", "slack", "pagerduty", "webhook", "alertmanager"],
+          "enum": [
+            "feishu",
+            "slack",
+            "pagerduty",
+            "webhook",
+            "alertmanager"
+          ],
           "default": "feishu"
         },
-        "relay_port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 9095 },
-        "relay_mem_limit": { "type": "string", "pattern": "^[0-9]+[kmgKMG]$", "default": "128m" },
-        "retries": { "type": "integer", "minimum": 1, "default": 3 },
-        "retry_delay_seconds": { "type": "number", "minimum": 0, "default": 2 },
-        "default_runbook_url": { "type": "string", "default": "" },
+        "relay_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 9095
+        },
+        "relay_mem_limit": {
+          "type": "string",
+          "pattern": "^[0-9]+[kmgKMG]$",
+          "default": "128m"
+        },
+        "retries": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 3
+        },
+        "retry_delay_seconds": {
+          "type": "number",
+          "minimum": 0,
+          "default": 2
+        },
+        "default_runbook_url": {
+          "type": "string",
+          "default": ""
+        },
         "routes": {
           "type": "object",
-          "additionalProperties": { "type": "string" },
+          "additionalProperties": {
+            "type": "string"
+          },
           "description": "Map of logical route names (p0_prod, p1_ops, release_git, data_pipeline, db_errors, ext_api, heartbeat) to env var names."
         },
         "deadman": {
@@ -402,9 +619,19 @@
           "additionalProperties": false,
           "description": "Bidirectional Dead-Man's-Switch settings.",
           "properties": {
-            "enabled": { "type": "boolean", "default": true },
-            "heartbeat_url": { "type": "string", "default": "" },
-            "interval_seconds": { "type": "integer", "minimum": 15, "default": 300 }
+            "enabled": {
+              "type": "boolean",
+              "default": true
+            },
+            "heartbeat_url": {
+              "type": "string",
+              "default": ""
+            },
+            "interval_seconds": {
+              "type": "integer",
+              "minimum": 15,
+              "default": 300
+            }
           }
         }
       }
@@ -414,12 +641,32 @@
       "additionalProperties": false,
       "description": "Service-runtime collectors: service containers (cAdvisor), service dependencies (Postgres, Redis), and cron/worker heartbeats.",
       "properties": {
-        "cadvisor": { "type": "boolean", "default": true },
-        "node_exporter": { "type": "boolean", "default": false, "description": "Deprecated and ignored: host/server monitoring is out of scope (keel-stack only models service health). Kept so existing stack.yml files still validate; `keel-stack sync` warns when it is true." },
-        "postgres": { "type": "boolean", "default": false },
-        "redis": { "type": "boolean", "default": false },
-        "cron_heartbeat": { "type": "boolean", "default": false },
-        "cron_max_age_seconds": { "type": "integer", "minimum": 60, "default": 3600 }
+        "cadvisor": {
+          "type": "boolean",
+          "default": true
+        },
+        "node_exporter": {
+          "type": "boolean",
+          "default": false,
+          "description": "Deprecated and ignored: host/server monitoring is out of scope (keel-stack only models service health). Kept so existing stack.yml files still validate; `keel-stack sync` warns when it is true."
+        },
+        "postgres": {
+          "type": "boolean",
+          "default": false
+        },
+        "redis": {
+          "type": "boolean",
+          "default": false
+        },
+        "cron_heartbeat": {
+          "type": "boolean",
+          "default": false
+        },
+        "cron_max_age_seconds": {
+          "type": "integer",
+          "minimum": 60,
+          "default": 3600
+        }
       }
     },
     "providers": {
@@ -719,9 +966,15 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["name"],
+        "required": [
+          "name"
+        ],
         "properties": {
-          "name": { "type": "string", "minLength": 1, "description": "OpenTelemetry service.name (mapped to the `service` label)." },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "OpenTelemetry service.name (mapped to the `service` label)."
+          },
           "namespace": {
             "type": "string",
             "description": "OpenTelemetry resource attribute service.namespace (optional, informational in v1)."
@@ -1063,13 +1316,33 @@
               }
             }
           },
-          "health_file": { "type": "string", "description": "Path (relative to stack.yml) to the service's health.yml. Its fields take precedence over inline fields." },
-          "health_url": { "type": "string", "pattern": "^https?://" },
-          "ready_url": { "type": "string", "pattern": "^https?://" },
-          "metrics_scrape_target": { "type": "string" },
-          "metrics_path": { "type": "string", "default": "/metrics" },
-          "alert_route": { "type": "string", "default": "p0_prod" },
-          "runbook_url": { "type": "string", "default": "" },
+          "health_file": {
+            "type": "string",
+            "description": "Path (relative to stack.yml) to the service's health.yml. Its fields take precedence over inline fields."
+          },
+          "health_url": {
+            "type": "string",
+            "pattern": "^https?://"
+          },
+          "ready_url": {
+            "type": "string",
+            "pattern": "^https?://"
+          },
+          "metrics_scrape_target": {
+            "type": "string"
+          },
+          "metrics_path": {
+            "type": "string",
+            "default": "/metrics"
+          },
+          "alert_route": {
+            "type": "string",
+            "default": "p0_prod"
+          },
+          "runbook_url": {
+            "type": "string",
+            "default": ""
+          },
           "keel_alert_rules": {
             "type": "string",
             "description": "Path to ops/keel-alert-rules.yml exported by `keel sync` (Contract A)."
@@ -1078,10 +1351,27 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "p95_ms": { "type": "number", "exclusiveMinimum": 0, "default": 500 },
-              "error_rate": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.01 },
-              "window": { "type": "string", "pattern": "^[0-9]+(s|m|h|d)$", "default": "5m" },
-              "for": { "type": "string", "pattern": "^[0-9]+(s|m|h|d)$", "default": "5m" },
+              "p95_ms": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "default": 500
+              },
+              "error_rate": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1,
+                "default": 0.01
+              },
+              "window": {
+                "type": "string",
+                "pattern": "^[0-9]+(s|m|h|d)$",
+                "default": "5m"
+              },
+              "for": {
+                "type": "string",
+                "pattern": "^[0-9]+(s|m|h|d)$",
+                "default": "5m"
+              },
               "timeWindow": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1169,8 +1459,16 @@
     "health_sources": {
       "type": "array",
       "description": "health.yml files from several service repos at once, usually generated by keel. Each entry is a file, a directory (searched recursively for health.yml / *.health.yml, skipping hidden directories, node_modules and generated) or a glob (** allowed), relative to stack.yml. Every file found becomes a managed service named by its service.name; a services[] entry with the same name and no health_file fills gaps with its inline fields. Entries that match nothing and files with the wrong format version are skipped and reported by `keel-stack plan` (and doctor); plan --fail-on drift then exits 1.",
-      "items": { "type": "string", "minLength": 1 },
-      "examples": [["../services/*/ops/health.yml", "health/"]]
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "examples": [
+        [
+          "../services/*/ops/health.yml",
+          "health/"
+        ]
+      ]
     },
     "extensions": {
       "type": "object",
@@ -1179,22 +1477,32 @@
       "properties": {
         "extra_scrape_configs": {
           "type": "array",
-          "items": { "type": "object" },
+          "items": {
+            "type": "object"
+          },
           "default": []
         },
         "extra_alert_rules_dirs": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 },
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
           "default": []
         },
         "extra_dashboards_dirs": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 },
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
           "default": []
         },
         "extra_otel_exporters": {
           "type": "object",
-          "additionalProperties": { "type": "object" },
+          "additionalProperties": {
+            "type": "object"
+          },
           "default": {},
           "description": "Additional OTel Collector exporter blocks merged into generated/otel/otel-collector.yaml."
         },
@@ -1202,16 +1510,593 @@
           "type": "object",
           "additionalProperties": {
             "type": "array",
-            "items": { "type": "string" }
+            "items": {
+              "type": "string"
+            }
           },
           "default": {},
           "description": "Map of pipeline name (metrics/traces/logs) to extra exporter names to attach."
         },
         "extra_compose_files": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 },
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
           "default": []
         }
+      }
+    },
+    "hub": {
+      "type": "object",
+      "description": "Notification hub (docs/notification-hub.md): build with `keel-stack build`",
+      "properties": {
+        "target": {
+          "enum": [
+            "compose",
+            "grafana-cloud"
+          ],
+          "default": "compose"
+        },
+        "public_url": {
+          "type": "string",
+          "description": "Public URL of alert-relay (providers, the email Worker and Grafana Cloud call it)"
+        },
+        "timezone": {
+          "type": "string",
+          "description": "IANA timezone for the P2 digest (default UTC)"
+        },
+        "demo": {
+          "type": "boolean",
+          "description": "Short alert durations for the local demo"
+        },
+        "tiers": {
+          "type": "object",
+          "properties": {
+            "P0": {
+              "type": "object",
+              "properties": {
+                "route": {
+                  "type": "string"
+                },
+                "mention": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "repeat": {
+                  "type": "string",
+                  "pattern": "^[0-9]+[smhdw]$"
+                },
+                "escalate": {
+                  "type": "object",
+                  "required": [
+                    "channel"
+                  ],
+                  "properties": {
+                    "channel": {
+                      "type": "string",
+                      "description": "feishu | slack | telegram | discord | pagerduty | betterstack | webhook"
+                    },
+                    "mention": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "additionalProperties": {
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$",
+                        "description": "${VAR} reference; credentials come from the environment only"
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                      }
+                    ]
+                  },
+                  "description": "Channel settings are ${VAR} references (webhook, sign_secret, bot_token, chat_id, routing_key, url)"
+                },
+                "digest": {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "enum": [
+                        "relay",
+                        "alertmanager"
+                      ]
+                    },
+                    "at": {
+                      "type": "string",
+                      "pattern": "^[0-9]{1,2}:[0-9]{2}$"
+                    },
+                    "timezone": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            },
+            "P1": {
+              "type": "object",
+              "properties": {
+                "route": {
+                  "type": "string"
+                },
+                "mention": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "repeat": {
+                  "type": "string",
+                  "pattern": "^[0-9]+[smhdw]$"
+                },
+                "escalate": {
+                  "type": "object",
+                  "required": [
+                    "channel"
+                  ],
+                  "properties": {
+                    "channel": {
+                      "type": "string",
+                      "description": "feishu | slack | telegram | discord | pagerduty | betterstack | webhook"
+                    },
+                    "mention": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "additionalProperties": {
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$",
+                        "description": "${VAR} reference; credentials come from the environment only"
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                      }
+                    ]
+                  },
+                  "description": "Channel settings are ${VAR} references (webhook, sign_secret, bot_token, chat_id, routing_key, url)"
+                },
+                "digest": {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "enum": [
+                        "relay",
+                        "alertmanager"
+                      ]
+                    },
+                    "at": {
+                      "type": "string",
+                      "pattern": "^[0-9]{1,2}:[0-9]{2}$"
+                    },
+                    "timezone": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            },
+            "P2": {
+              "type": "object",
+              "properties": {
+                "route": {
+                  "type": "string"
+                },
+                "mention": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "repeat": {
+                  "type": "string",
+                  "pattern": "^[0-9]+[smhdw]$"
+                },
+                "escalate": {
+                  "type": "object",
+                  "required": [
+                    "channel"
+                  ],
+                  "properties": {
+                    "channel": {
+                      "type": "string",
+                      "description": "feishu | slack | telegram | discord | pagerduty | betterstack | webhook"
+                    },
+                    "mention": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "additionalProperties": {
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$",
+                        "description": "${VAR} reference; credentials come from the environment only"
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                      }
+                    ]
+                  },
+                  "description": "Channel settings are ${VAR} references (webhook, sign_secret, bot_token, chat_id, routing_key, url)"
+                },
+                "digest": {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "enum": [
+                        "relay",
+                        "alertmanager"
+                      ]
+                    },
+                    "at": {
+                      "type": "string",
+                      "pattern": "^[0-9]{1,2}:[0-9]{2}$"
+                    },
+                    "timezone": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "routes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "channel"
+              ],
+              "properties": {
+                "channel": {
+                  "type": "string",
+                  "description": "feishu | slack | telegram | discord | pagerduty | betterstack | webhook"
+                },
+                "mention": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$",
+                    "description": "${VAR} reference; credentials come from the environment only"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  }
+                ]
+              },
+              "description": "Channel settings are ${VAR} references (webhook, sign_secret, bot_token, chat_id, routing_key, url)"
+            }
+          }
+        },
+        "mentions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "email_ingest": {
+          "oneOf": [
+            {
+              "enum": [
+                "cloudflare-worker",
+                "http",
+                "imap",
+                "none"
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "cloudflare-worker",
+                  "http",
+                  "imap",
+                  "none"
+                ]
+              }
+            }
+          ]
+        },
+        "imap": {
+          "type": "object",
+          "properties": {
+            "host": {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$",
+              "description": "${VAR} reference; credentials come from the environment only"
+            },
+            "user": {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$",
+              "description": "${VAR} reference; credentials come from the environment only"
+            },
+            "password": {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$",
+              "description": "${VAR} reference; credentials come from the environment only"
+            },
+            "port": {
+              "type": "integer"
+            },
+            "folder": {
+              "type": "string"
+            },
+            "interval_seconds": {
+              "type": "integer",
+              "minimum": 30
+            }
+          },
+          "additionalProperties": false
+        },
+        "mappings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Extra event mapping files (relative to stack.yml)"
+        },
+        "providers_dir": {
+          "type": "string",
+          "description": "Directory with extra provider module files"
+        },
+        "probe_signals": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "object",
+                "description": "Thresholds per severity (P0/P1/P2) and optional for:",
+                "properties": {
+                  "P0": {
+                    "type": "number"
+                  },
+                  "P1": {
+                    "type": "number"
+                  },
+                  "P2": {
+                    "type": "number"
+                  },
+                  "for": {
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+[smhdw]$"
+                      },
+                      {
+                        "type": "object"
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "const": false
+              }
+            ]
+          }
+        },
+        "discover_projects": {
+          "type": "boolean",
+          "description": "Add projects found through health_sources (default true)"
+        }
+      },
+      "additionalProperties": false
+    },
+    "resources": {
+      "type": "object",
+      "description": "Notification hub: shared provider resources, declared once",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "provider"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "delivery": {
+            "enum": [
+              "hub",
+              "native"
+            ]
+          },
+          "credentials": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$",
+              "description": "${VAR} reference; credentials come from the environment only"
+            }
+          },
+          "pull": {
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "description": "Thresholds per severity (P0/P1/P2) and optional for:",
+                      "properties": {
+                        "P0": {
+                          "type": "number"
+                        },
+                        "P1": {
+                          "type": "number"
+                        },
+                        "P2": {
+                          "type": "number"
+                        },
+                        "for": {
+                          "oneOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[0-9]+[smhdw]$"
+                            },
+                            {
+                              "type": "object"
+                            }
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "const": false
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "push": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "webhook",
+                "email"
+              ]
+            }
+          },
+          "used_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "demo": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": "string"
+          },
+          "basic": {
+            "type": "object"
+          },
+          "metrics": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "path"
+              ]
+            }
+          },
+          "alerts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "alert",
+                "expr",
+                "severity"
+              ]
+            }
+          }
+        },
+        "additionalProperties": {
+          "type": [
+            "string",
+            "number"
+          ]
+        }
+      }
+    },
+    "projects": {
+      "type": "object",
+      "description": "Notification hub: the team's projects",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "tier": {
+            "enum": [
+              "critical",
+              "standard",
+              "best-effort"
+            ]
+          },
+          "probes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "heartbeats": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "max_age"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "max_age": {
+                  "type": "string",
+                  "pattern": "^[0-9]+[smhdw]$"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "runbook": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       }
     }
   }

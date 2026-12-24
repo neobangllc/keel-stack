@@ -20,7 +20,7 @@ alert:
       severity: P2
   labels:
     provider: sentry
-    project: { jsonpath: "$.data.issue.project.slug", lookup: projects.by_sentry_project }
+    project: { jsonpath: "$.data.issue.project.slug", lookup: projects.by_alias }
     issue_id: { jsonpath: "$.data.issue.id" }       # Alertmanager label, not a Prometheus series
   annotations:
     title: { jsonpath: "$.data.issue.title", max_chars: 200 }

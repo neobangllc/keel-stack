@@ -1,0 +1,43 @@
+# Metric source provider: Upstash Redis via json_exporter (Developer API, Basic auth email:api_key).
+# Fields from the Developer API OpenAPI: stats.current_storage, stats.total_monthly_requests,
+# database.db_disk_threshold, database.db_request_limit.
+provider: upstash
+title: Upstash Redis
+id_field: database_id
+native_notifications: [email]
+credentials:
+  email: { required_for: pull, help: "Upstash account email (Basic auth user)" }
+  api_key: { required_for: pull, help: "Upstash Developer API key (read is enough)" }
+pull:
+  kind: json_exporter
+  basic_auth: { username: email, password: api_key }
+  scrape_interval: 5m
+  targets:
+    - module: stats
+      url: "https://api.upstash.com/v2/redis/stats/{database_id}"
+      metrics:
+        - { name: upstash_current_storage_bytes, path: "{ .current_storage }", help: "Current storage used (bytes)" }
+        - { name: upstash_monthly_requests, path: "{ .total_monthly_requests }", help: "Requests in the current month" }
+    - module: database
+      url: "https://api.upstash.com/v2/redis/database/{database_id}"
+      metrics:
+        - { name: upstash_disk_threshold_bytes, path: "{ .db_disk_threshold }", help: "Storage limit (bytes)" }
+        - { name: upstash_request_limit, path: "{ .db_request_limit }", help: "Request limit of the plan" }
+  signals:
+    storage:
+      alertname: UpstashStorageHigh
+      expr: 'max by (resource, provider) (upstash_current_storage_bytes{%(sel)s}) / max by (resource, provider) (upstash_disk_threshold_bytes{%(sel)s})'
+      direction: above
+      levels: { P1: 0.80, P0: 0.95 }
+      for: { P1: 15m, P0: 5m }
+      summary: "Upstash {{ $labels.resource }} storage {{ $value | humanizePercentage }} of the limit"
+demo_samples:
+  normal: |
+    upstash_current_storage_bytes 100
+    upstash_disk_threshold_bytes 1000
+  P1: |
+    upstash_current_storage_bytes 850
+    upstash_disk_threshold_bytes 1000
+  P0: |
+    upstash_current_storage_bytes 990
+    upstash_disk_threshold_bytes 1000

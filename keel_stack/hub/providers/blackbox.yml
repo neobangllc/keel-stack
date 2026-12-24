@@ -1,0 +1,57 @@
+# Metric source provider: blackbox_exporter probes for projects.*.probes (availability, latency,
+# certificate expiry). Thresholds overridable with hub.probe_signals.
+provider: blackbox
+title: HTTP probes (blackbox_exporter)
+id_field: ""
+native_notifications: []
+credentials: {}
+pull:
+  kind: blackbox
+  module: http_2xx
+  scrape_interval: 60s
+  signals:
+    down_critical:
+      alertname: ProbeDown
+      expr: 'probe_success{%(sel)s, tier="critical"}'
+      direction: below
+      levels: { P0: 0.5 }
+      for: { P0: 3m }
+      summary: "{{ $labels.project }}: {{ $labels.instance }} is down"
+    down:
+      alertname: ProbeDown
+      expr: 'probe_success{%(sel)s, tier!="critical"}'
+      direction: below
+      levels: { P1: 0.5 }
+      for: { P1: 5m }
+      summary: "{{ $labels.project }}: {{ $labels.instance }} is down"
+    slow:
+      alertname: ProbeSlow
+      expr: 'avg_over_time(probe_duration_seconds{%(sel)s}[10m])'
+      direction: above
+      levels: { P2: 2 }
+      for: { P2: 10m }
+      summary: "{{ $labels.project }}: {{ $labels.instance }} responds in {{ $value | humanizeDuration }}"
+    cert_days:
+      alertname: CertificateExpiring
+      expr: '(probe_ssl_earliest_cert_expiry{%(sel)s} - time()) / 86400'
+      direction: below
+      levels: { P2: 14, P1: 7, P0: 2 }
+      for: { P2: 0s, P1: 0s, P0: 0s }
+      summary: "{{ $labels.instance }}: TLS certificate expires in {{ $value | printf \"%.1f\" }} days"
+test_samples:                          # threshold fixtures for tests/upstream_validate.py (promtool)
+  normal: |
+    probe_success{tier="standard"} 1
+    probe_duration_seconds 0.2
+    probe_ssl_earliest_cert_expiry 4102444800
+  P0: |
+    probe_success{tier="critical"} 0
+    probe_duration_seconds 0.2
+    probe_ssl_earliest_cert_expiry 86400
+  P1: |
+    probe_success{tier="standard"} 0
+    probe_duration_seconds 0.2
+    probe_ssl_earliest_cert_expiry 432000
+  P2: |
+    probe_success{tier="standard"} 1
+    probe_duration_seconds 3
+    probe_ssl_earliest_cert_expiry 864000

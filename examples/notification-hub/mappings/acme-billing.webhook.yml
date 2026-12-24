@@ -1,0 +1,30 @@
+# A team's own event source: any JSON webhook becomes an alert by adding a file like this
+# (no code). Served at /ingest/acme-billing. Contract: docs/notification-hub.md §18.2.
+provider: acme-billing
+kind: webhook
+name: acme-billing
+match:
+  jsonpath: { "$.event": [job.failed, job.recovered] }
+alert:
+  alertname: BillingJobFailed
+  severity: P1
+  severity_rules:
+    - when: { jsonpath: { "$.critical": [true] } }
+      severity: P0
+  labels:
+    provider: acme-billing
+    project: { jsonpath: "$.project", lookup: projects.by_alias, default: ledger }
+    job: { jsonpath: "$.job" }
+  annotations:
+    title: { template: "Billing job {{ $.job }} failed" }
+    url: { jsonpath: "$.url" }
+resolve:
+  when: { jsonpath: { "$.event": [job.recovered] } }
+  after: 12h
+examples:
+  - name: job failed
+    body: { event: job.failed, job: invoice-run, project: ledger, url: https://billing.acme.dev/jobs/1 }
+    expect: { status: firing, labels: { alertname: BillingJobFailed, severity: P1, project: ledger, job: invoice-run } }
+  - name: job recovered
+    body: { event: job.recovered, job: invoice-run, project: ledger }
+    expect: { status: resolved, labels: { alertname: BillingJobFailed, job: invoice-run } }

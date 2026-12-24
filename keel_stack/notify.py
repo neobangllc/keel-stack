@@ -440,6 +440,30 @@ class PagerDutyChannel(Channel):
         return True, False, f"HTTP {status} (pagerduty ok)"
 
 
+class BetterStackChannel(Channel):
+    """Escalation exit: Better Stack Uptime "Incoming webhook" integration.
+
+    Configure the integration in Better Stack so that Alert ID = incident.id and
+    "resolve when" incident.status contains "resolved" (docs/notification-hub-quickstart.md).
+    """
+
+    name = "betterstack"
+    sample_ok = (200, "")
+
+    def render(self, card: Card, target: Target) -> dict[str, Any]:
+        resolved = card.status == "resolved" or card.meta.get("status") == "resolved"
+        return {
+            "incident": {
+                "id": str(card.meta.get("dedup_key") or card.title[:64]),
+                "status": "resolved" if resolved else "firing",
+                "severity": card.severity,
+                "title": card.title[:255],
+                "message": _truncate(card.message, self.max_chars),
+                "links": card.links,
+            }
+        }
+
+
 # Provider registry: the only place channel names are spelled out.
 CHANNELS: dict[str, Channel] = {}
 
@@ -449,7 +473,7 @@ def register_channel(channel: Channel) -> Channel:
     return channel
 
 
-for _ch in (FeishuChannel(), SlackChannel(), TelegramChannel(), DiscordChannel(), PagerDutyChannel(), Channel()):
+for _ch in (FeishuChannel(), SlackChannel(), TelegramChannel(), DiscordChannel(), PagerDutyChannel(), BetterStackChannel(), Channel()):
     register_channel(_ch)
 # Legacy name kept for `notify.provider: alertmanager` configs (generic JSON webhook).
 CHANNELS.setdefault("alertmanager", CHANNELS["webhook"])
