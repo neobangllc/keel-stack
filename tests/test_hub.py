@@ -143,6 +143,9 @@ def section_build() -> None:
     p0 = next(r for r in am["route"]["routes"] if r["matchers"] == ['severity="P0"'])
     check("team: P0 repeats every 30m", p0["repeat_interval"] == "30m")
     check("team: metric inhibits event with same alertname+resource", any(i.get("equal") == ["alertname", "resource"] for i in am["inhibit_rules"]))
+    sev_rules = [i for i in am["inhibit_rules"] if any("severity" in m for m in i["source_matchers"])]
+    check("team: severity inhibition only between metrics (two Sentry issues never hide each other)",
+          sev_rules and all('signal="metric"' in i["source_matchers"] and 'signal="metric"' in i["target_matchers"] for i in sev_rules if 'signal="event"' not in i["target_matchers"]))
     # CLI
     td = tempfile.mkdtemp()
     shutil.copy(DEMO, pathlib.Path(td) / "stack.yml")

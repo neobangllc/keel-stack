@@ -180,9 +180,12 @@ def render_alertmanager(hub: Hub, relay_url: str, http_config: dict[str, Any]) -
             ],
         },
         "inhibit_rules": [
-            # Same problem, higher severity wins (disk 97 % hides disk 85 %; cert 1 day hides cert 10 days).
-            {"source_matchers": ['severity="P0"'], "target_matchers": ['severity=~"P1|P2"'], "equal": ["alertname", "resource", "project", "instance"]},
-            {"source_matchers": ['severity="P1"'], "target_matchers": ['severity="P2"'], "equal": ["alertname", "resource", "project", "instance"]},
+            # Same metric signal, higher severity wins (disk 97 % hides disk 85 %; cert 1 day hides cert 10 days).
+            # Only metrics: two events with the same alertname are different events (two Sentry issues).
+            {"source_matchers": ['severity="P0"', 'signal="metric"'], "target_matchers": ['severity=~"P1|P2"', 'signal="metric"'],
+             "equal": ["alertname", "resource", "project", "instance"]},
+            {"source_matchers": ['severity="P1"', 'signal="metric"'], "target_matchers": ['severity="P2"', 'signal="metric"'],
+             "equal": ["alertname", "resource", "project", "instance"]},
             # A pulled metric and a pushed event about the same thing (same alertname + resource): the metric wins.
             {"source_matchers": ['signal="metric"', 'severity=~"P0|P1"'], "target_matchers": ['signal="event"'], "equal": ["alertname", "resource"]},
             # A down probe makes its slow-response alert noise.

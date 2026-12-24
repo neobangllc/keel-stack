@@ -204,7 +204,7 @@ flowchart LR
 
 - 按 `severity` 分成三条路由。`group_by: [alertname, resource, project]`，所以同一个资源的同一个问题合成一张卡片。
 - 抑制规则：
-  - 同一问题，P0 抑制 P1 和 P2，P1 抑制 P2；
+  - 同一个数值信号，P0 抑制 P1 和 P2，P1 抑制 P2（只在拉取的指标之间生效：两个事件即使同名也是不同的事，比如两个 Sentry issue，不会互相抑制）；
   - 拉取的指标抑制同名同资源的推送事件；
   - 拨测失败时，抑制同一地址的"响应慢"告警。
 - 静默用 Alertmanager 自带的功能，或者 `keel-stack silence`。

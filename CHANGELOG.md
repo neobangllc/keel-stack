@@ -26,6 +26,9 @@ Changes:
   - promtool / amtool / blackbox_exporter validation is unchanged;
   - a new `hub-e2e` job builds the relay image and runs the quickstart demo with the reference Compose and a mock channel: P1, P0, resolved, P2 digest and the verify drill.
 
+Fixed:
+- Severity inhibition (P0 hides P1/P2, P1 hides P2) now applies only between pulled metrics. Before, an open P1 Sentry issue suppressed every P2 Sentry issue of the same project, because both shared the same alertname and project. The new CI end-to-end job found this.
+
 Migrating from 0.5.0:
 1. Upgrade keel-stack and run `keel-stack build`. In `stack.yml`, replace `hub.target: compose` with `self-hosted` (optional; it still works with a warning).
 2. Copy [`docs/run/docker-compose.yml`](docs/run/docker-compose.yml) next to `stack.yml`.
