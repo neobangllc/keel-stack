@@ -1,0 +1,53 @@
+# Event source provider: Supabase notification emails (via the email ingest, POST /ingest/email).
+# Disk emails use the same alertname as the pulled disk metric (SupabaseDiskUsageHigh), so
+# Alertmanager groups them together and the metric's P0 inhibits the email's P1.
+# Sender addresses and subject wording are 需核实 against real Supabase emails.
+provider: supabase
+kind: email
+match:
+  from: ["*@supabase.com", "*@supabase.io"]
+  subject_any: ["disk", "Disk IO", "running out", "exhaust", "read-only", "paused", "usage"]
+alert:
+  alertname: SupabaseNotice
+  severity: P1
+  severity_rules:
+    - when: { subject_any: ["read-only", "exhausted", "paused"] }
+      severity: P0
+      alertname: SupabaseNotice
+    - when: { subject_any: ["disk"] }
+      severity: P1
+      alertname: SupabaseDiskUsageHigh
+    - when: { subject_any: ["weekly", "summary", "usage report"] }
+      severity: P2
+  labels:
+    provider: supabase
+    resource:                                       # 20-char project ref -> resource name in stack.yml
+      from: [subject, text]
+      regex: '\b(?P<value>[a-z]{20})\b'
+      lookup: resources.by_project_ref
+      default: supabase
+  annotations:
+    title: { from: subject, max_chars: 200 }
+    description: { from: text, max_chars: 600 }
+resolve:
+  when: { subject_any: ["resolved", "back to normal", "restored"] }
+  after: 24h
+examples:
+  - name: disk warning email
+    email:
+      from: "Supabase <noreply@supabase.com>"
+      subject: "Your project abcdefghijklmnopqrst is running out of disk space"
+      text: "Disk usage of project abcdefghijklmnopqrst reached 85%."
+      received_at: "2026-12-24T08:00:00Z"
+    lookups: { resources.by_project_ref: { abcdefghijklmnopqrst: supabase-main } }
+    expect: { status: firing, labels: { alertname: SupabaseDiskUsageHigh, severity: P1, provider: supabase, resource: supabase-main } }
+  - name: read-only is P0
+    email: { from: noreply@supabase.io, subject: "Project abcdefghijklmnopqrst is now read-only", text: "" }
+    expect: { status: firing, labels: { severity: P0, alertname: SupabaseNotice } }
+  - name: not from supabase is ignored
+    email: { from: attacker@example.com, subject: "disk full", text: "" }
+    expect: { matched: false }
+  - name: back-to-normal email resolves
+    email: { from: noreply@supabase.com, subject: "Disk usage of project abcdefghijklmnopqrst is back to normal", text: "" }
+    lookups: { resources.by_project_ref: { abcdefghijklmnopqrst: supabase-main } }
+    expect: { status: resolved, labels: { alertname: SupabaseDiskUsageHigh, resource: supabase-main } }

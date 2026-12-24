@@ -5,11 +5,57 @@ import datetime
 import hashlib
 import hmac
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass, field
 from typing import Any
+
+
+# Channel limits (characters). Longer messages are cut with an ellipsis.
+FEISHU_MAX_CHARS = 8000
+SLACK_MAX_CHARS = 3000
+TELEGRAM_MAX_CHARS = 4096
+DISCORD_EMBED_MAX_CHARS = 4096
+DISCORD_COLORS = {"red": 0xE74C3C, "orange": 0xE67E22, "blue": 0x3498DB, "green": 0x2ECC71}
+
+
+def _truncate(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: max(0, limit - 1)] + "…"
+
+
+def _html_escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _md_to_telegram_html(text: str) -> str:
+    """The small Markdown subset cards use (**bold**, `code`, [text](url)) -> Telegram HTML."""
+    out = _html_escape(text)
+    out = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", lambda m: f'<a href="{m.group(2).replace(chr(34), "%22")}">{m.group(1)}</a>', out)
+    out = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", out)
+    out = re.sub(r"`([^`]+)`", r"<code>\1</code>", out)
+    return out
+
+
+def _md_to_slack(text: str) -> str:
+    out = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r"<\2|\1>", text)
+    return re.sub(r"\*\*(.+?)\*\*", r"*\1*", out)
+
+
+def _slack_mention(m: str) -> str:
+    if m.startswith("<"):
+        return m
+    if m.startswith("S"):
+        return f"<!subteam^{m}>"
+    return f"<@{m}>"
+
+
+def _discord_mention(m: str) -> str:
+    if m.startswith("&"):
+        return f"<@&{m[1:]}>"
+    return f"<@{m}>" if m.isdigit() else m
 
 
 def sign_feishu(payload: dict[str, Any], sign_secret: str, timestamp: int | None = None) -> dict[str, Any]:
@@ -97,131 +143,151 @@ def severity_color(severity: str, status: str = "firing") -> str:
     return "blue"
 
 
-def build_payload(
-    provider: str,
-    title: str,
-    message: str,
-    severity: str = "P0",
-    event: str = "alert",
-    color: str = "red",
-    sign_secret: str = "",
-    links: dict[str, str] | None = None,
-    meta: dict[str, Any] | None = None,
-    routing_key: str = "",
-) -> dict[str, Any]:
-    prov = provider.strip().lower()
-    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    link_map = links or {}
-    meta_map = meta or {}
-
-    link_md_parts: list[str] = []
-    if link_map.get("grafana"):
-        link_md_parts.append(f"[Grafana 5m现场]({link_map['grafana']})")
-    if link_map.get("loki"):
-        link_md_parts.append(f"[Loki 日志]({link_map['loki']})")
-    if link_map.get("tempo"):
-        link_md_parts.append(f"[Tempo 链路]({link_map['tempo']})")
-    if link_map.get("issue"):
-        link_md_parts.append(f"[Sentry Issue]({link_map['issue']})")
-    if link_map.get("runbook"):
-        link_md_parts.append(f"[Runbook]({link_map['runbook']})")
-    links_line = " | ".join(link_md_parts)
-    full_message = f"{message}\n\n**快速排查**: {links_line}" if links_line else message
-
-    if prov == "feishu":
-        elements: list[dict[str, Any]] = [
-            {"tag": "markdown", "content": full_message},
-        ]
-        if link_map:
-            actions: list[dict[str, Any]] = []
-            labels = {
-                "grafana": "Grafana 现场",
-                "loki": "Loki 日志",
-                "tempo": "Tempo 链路",
-                "issue": "Sentry Issue",
-                "runbook": "Runbook",
-            }
-            for key in ("issue", "grafana", "loki", "tempo", "runbook"):
-                if link_map.get(key):
-                    actions.append(
-                        {
-                            "tag": "button",
-                            "text": {"tag": "plain_text", "content": labels[key]},
-                            "type": "primary" if key == "grafana" else "default",
-                            "url": link_map[key],
-                        }
-                    )
-            if actions:
-                elements.append({"tag": "action", "actions": actions})
-        card_payload: dict[str, Any] = {
-            "msg_type": "interactive",
-            "card": {
-                "config": {"wide_screen_mode": True},
-                "header": {
-                    "title": {"tag": "plain_text", "content": title},
-                    "template": color,
-                },
-                "elements": elements,
-            },
-        }
-        return sign_feishu(card_payload, sign_secret)
-
-    if prov == "slack":
-        return {
-            "text": f"{title}\n{full_message}",
-            "blocks": [
-                {"type": "header", "text": {"type": "plain_text", "text": title[:150]}},
-                {"type": "section", "text": {"type": "mrkdwn", "text": full_message}},
-            ],
-        }
-
-    if prov == "pagerduty":
-        pd_sev = "critical" if severity.upper() in ("P0", "CRITICAL") else (
-            "warning" if severity.upper() in ("P1", "WARNING") else "info"
-        )
-        return {
-            "routing_key": routing_key,
-            "event_action": "resolve" if meta_map.get("status") == "resolved" else "trigger",
-            "dedup_key": str(meta_map.get("dedup_key") or f"keel-stack-{event}-{title[:64]}"),
-            "payload": {
-                "summary": title[:1024],
-                "source": str(meta_map.get("service") or "keel-stack"),
-                "severity": pd_sev,
-                "timestamp": now_iso,
-                "custom_details": {
-                    "message": message,
-                    "links": link_map,
-                    **meta_map,
-                },
-            },
-        }
-
-    # Generic webhook / alertmanager
-    return {
-        "event": event,
-        "severity": severity,
-        "title": title,
-        "message": message,
-        "links": link_map,
-        "meta": meta_map,
-        "timestamp": now_iso,
-    }
+# ---------------------------------------------------------------------------
+# Channel interface. Every notification channel implements the same four methods,
+# and is looked up by name in CHANNELS (the only place channel names appear):
+#
+#   config_errors(entry, env) -> [problems]   is this route entry usable? (doctor, build)
+#   target(entry, env)        -> Target       where to POST (+ chat id / signing secret)
+#   render(card, target)      -> payload      JSON body for one alert group
+#   receipt(status, body)     -> (ok, retryable, detail)
+#
+# `send_reliable` owns HTTP, retries and fallback for all of them. Adding a channel =
+# one subclass + register_channel(); tests/test_channels.py runs every registered
+# channel through the shared conformance cases.
+# ---------------------------------------------------------------------------
 
 
-def validate_receipt(provider: str, status: int, body: str) -> tuple[bool, bool, str]:
-    """Return (ok, retryable, detail).
+@dataclass
+class Card:
+    """One rendered alert group, channel-neutral."""
 
-    Strict Feishu verification: HTTP 2xx must contain JSON with code==0 or StatusCode==0.
-    HTTP 429, 5xx, and Feishu non-zero error codes are marked retryable so transient
-    throttling/gateway errors retry with exponential backoff before failing over.
-    """
-    prov = provider.strip().lower()
+    title: str
+    message: str
+    severity: str = "P1"
+    status: str = "firing"
+    event: str = "alert"
+    color: str = "orange"
+    links: dict[str, str] = field(default_factory=dict)
+    meta: dict[str, Any] = field(default_factory=dict)
+    mentions: list[str] = field(default_factory=list)
+
+    def body_with_links(self) -> str:
+        parts = [f"[{LINK_LABELS[k]}]({self.links[k]})" for k in LINK_ORDER if self.links.get(k)]
+        return f"{self.message}\n\n**快速排查**: {' | '.join(parts)}" if parts else self.message
+
+
+@dataclass
+class Target:
+    url: str = ""
+    chat_id: str = ""
+    sign_secret: str = ""
+    routing_key: str = ""
+
+
+LINK_ORDER = ("issue", "url", "grafana", "loki", "tempo", "runbook")
+LINK_LABELS = {
+    "grafana": "Grafana 5m现场",
+    "loki": "Loki 日志",
+    "tempo": "Tempo 链路",
+    "issue": "Sentry Issue",
+    "url": "查看详情",
+    "runbook": "Runbook",
+}
+
+
+def _env_get(env: dict[str, str], name: Any) -> str:
+    return str(env.get(str(name), "") or "").strip() if name else ""
+
+
+def _http_receipt(status: int, body: str) -> tuple[bool, bool, str] | None:
+    """Shared HTTP status handling; None means 2xx (channel decides)."""
     if status == 429 or status >= 500:
         return False, True, f"HTTP {status}: {body[:200]}"
     if status < 200 or status >= 300:
         return False, False, f"HTTP {status}: {body[:200]}"
+    return None
 
-    if prov == "feishu":
+
+class Channel:
+    name = "webhook"
+    max_chars = 8000
+    #: route-entry keys holding environment variable names that must be set
+    required_env: tuple[str, ...] = ("webhook_env",)
+    #: (status, body) a working endpoint answers with; used by the shared channel tests
+    sample_ok: tuple[int, str] = (200, "")
+    #: required_env keys whose values the channel API expects inside the JSON body
+    in_body_env: tuple[str, ...] = ()
+
+    def config_errors(self, entry: dict[str, Any], env: dict[str, str]) -> list[str]:
+        errs = []
+        for key in self.required_env:
+            var = entry.get(key)
+            if not var:
+                errs.append(f"{self.name}: route entry needs `{key}`")
+            elif not _env_get(env, var):
+                errs.append(f"{self.name}: environment variable {var} is not set")
+        return errs
+
+    def target(self, entry: dict[str, Any], env: dict[str, str]) -> Target:
+        return Target(url=_env_get(env, entry.get("webhook_env")))
+
+    def render(self, card: Card, target: Target) -> dict[str, Any]:
+        return {
+            "event": card.event,
+            "severity": card.severity,
+            "status": card.status,
+            "title": card.title,
+            "message": _truncate(card.message, self.max_chars),
+            "links": card.links,
+            "meta": card.meta,
+            "mentions": card.mentions,
+            "timestamp": _now_iso(),
+        }
+
+    def receipt(self, status: int, body: str) -> tuple[bool, bool, str]:
+        return _http_receipt(status, body) or (True, False, f"HTTP {status}")
+
+
+class FeishuChannel(Channel):
+    name = "feishu"
+    sample_ok = (200, '{"code": 0, "msg": "success"}')
+    max_chars = FEISHU_MAX_CHARS
+
+    def target(self, entry: dict[str, Any], env: dict[str, str]) -> Target:
+        return Target(url=_env_get(env, entry.get("webhook_env")), sign_secret=_env_get(env, entry.get("sign_secret_env")))
+
+    def render(self, card: Card, target: Target) -> dict[str, Any]:
+        content = _truncate(card.body_with_links(), self.max_chars)
+        if card.mentions:
+            content += "\n" + " ".join(f"<at id={m}></at>" for m in card.mentions)
+        elements: list[dict[str, Any]] = [{"tag": "markdown", "content": content}]
+        actions = [
+            {
+                "tag": "button",
+                "text": {"tag": "plain_text", "content": BUTTON_LABELS[k]},
+                "type": "primary" if k == "grafana" else "default",
+                "url": card.links[k],
+            }
+            for k in ("issue", "url", "grafana", "loki", "tempo", "runbook")
+            if card.links.get(k)
+        ]
+        if actions:
+            elements.append({"tag": "action", "actions": actions})
+        payload = {
+            "msg_type": "interactive",
+            "card": {
+                "config": {"wide_screen_mode": True},
+                "header": {"title": {"tag": "plain_text", "content": card.title}, "template": card.color},
+                "elements": elements,
+            },
+        }
+        return sign_feishu(payload, target.sign_secret)
+
+    def receipt(self, status: int, body: str) -> tuple[bool, bool, str]:
+        early = _http_receipt(status, body)
+        if early:
+            return early
         try:
             parsed = json.loads(body) if body.strip() else {}
         except json.JSONDecodeError:
@@ -236,7 +302,31 @@ def validate_receipt(provider: str, status: int, body: str) -> tuple[bool, bool,
         msg = parsed.get("msg") or parsed.get("StatusMessage") or body[:200]
         return False, True, f"Feishu error code={err_code}: {msg}"
 
-    if prov == "slack":
+
+BUTTON_LABELS = {"grafana": "Grafana 现场", "loki": "Loki 日志", "tempo": "Tempo 链路", "issue": "Sentry Issue", "url": "查看详情", "runbook": "Runbook"}
+
+
+class SlackChannel(Channel):
+    name = "slack"
+    sample_ok = (200, "ok")
+    max_chars = SLACK_MAX_CHARS
+
+    def render(self, card: Card, target: Target) -> dict[str, Any]:
+        text = _md_to_slack(card.body_with_links())
+        if card.mentions:
+            text += "\n" + " ".join(_slack_mention(m) for m in card.mentions)
+        return {
+            "text": f"{card.title}\n{_truncate(text, self.max_chars)}",
+            "blocks": [
+                {"type": "header", "text": {"type": "plain_text", "text": card.title[:150]}},
+                {"type": "section", "text": {"type": "mrkdwn", "text": _truncate(text, self.max_chars)}},
+            ],
+        }
+
+    def receipt(self, status: int, body: str) -> tuple[bool, bool, str]:
+        early = _http_receipt(status, body)
+        if early:
+            return early
         stripped = body.strip()
         if stripped.startswith("{"):
             try:
@@ -247,7 +337,100 @@ def validate_receipt(provider: str, status: int, body: str) -> tuple[bool, bool,
                 pass
         return True, False, f"HTTP {status} (slack ok)"
 
-    if prov == "pagerduty":
+
+class TelegramChannel(Channel):
+    name = "telegram"
+    sample_ok = (200, '{"ok": true, "result": {}}')
+    max_chars = TELEGRAM_MAX_CHARS
+    required_env = ("bot_token_env", "chat_id_env")
+    in_body_env = ("chat_id_env",)
+
+    def target(self, entry: dict[str, Any], env: dict[str, str]) -> Target:
+        token = _env_get(env, entry.get("bot_token_env"))
+        base = (_env_get(env, "TELEGRAM_API_URL") or "https://api.telegram.org").rstrip("/")
+        return Target(url=f"{base}/bot{token}/sendMessage" if token else "", chat_id=_env_get(env, entry.get("chat_id_env")))
+
+    def render(self, card: Card, target: Target) -> dict[str, Any]:
+        text = f"<b>{_html_escape(card.title)}</b>\n{_md_to_telegram_html(card.body_with_links())}"
+        if card.mentions:
+            text += "\n" + " ".join(_html_escape(m if m.startswith("@") else f"@{m}") for m in card.mentions)
+        return {"chat_id": target.chat_id, "text": _truncate(text, self.max_chars), "parse_mode": "HTML", "disable_web_page_preview": True}
+
+    def receipt(self, status: int, body: str) -> tuple[bool, bool, str]:
+        early = _http_receipt(status, body)
+        if early:
+            return early
+        try:
+            parsed = json.loads(body) if body.strip() else {}
+        except json.JSONDecodeError:
+            return False, True, f"Telegram returned non-JSON on HTTP {status}: {body[:200]}"
+        if isinstance(parsed, dict) and parsed.get("ok") is True:
+            return True, False, f"HTTP {status} (telegram ok)"
+        return False, False, f"Telegram error: {body[:200]}"
+
+
+class DiscordChannel(Channel):
+    name = "discord"
+    sample_ok = (204, "")
+    max_chars = DISCORD_EMBED_MAX_CHARS
+
+    def render(self, card: Card, target: Target) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "embeds": [
+                {
+                    "title": card.title[:256],
+                    "description": _truncate(card.body_with_links(), self.max_chars),
+                    "color": DISCORD_COLORS.get(card.color, 0x3498DB),
+                    "timestamp": _now_iso(),
+                }
+            ],
+            "allowed_mentions": {"parse": []},
+        }
+        if card.mentions:
+            payload["content"] = _truncate(" ".join(_discord_mention(m) for m in card.mentions), 2000)
+            payload["allowed_mentions"] = {
+                "users": [m for m in card.mentions if m.isdigit()],
+                "roles": [m[1:] for m in card.mentions if m.startswith("&") and m[1:].isdigit()],
+            }
+        return payload
+
+    def receipt(self, status: int, body: str) -> tuple[bool, bool, str]:
+        # Webhook execute answers 204 No Content (200 with ?wait=true).
+        return _http_receipt(status, body) or (True, False, f"HTTP {status} (discord ok)")
+
+
+class PagerDutyChannel(Channel):
+    """Escalation exit (Events API v2): PagerDuty, or Better Stack's PagerDuty-compatible endpoint."""
+
+    name = "pagerduty"
+    sample_ok = (202, '{"status": "success"}')
+    required_env = ("routing_key_env",)
+    in_body_env = ("routing_key_env",)
+
+    def target(self, entry: dict[str, Any], env: dict[str, str]) -> Target:
+        url = _env_get(env, entry.get("url_env")) or "https://events.pagerduty.com/v2/enqueue"
+        return Target(url=url, routing_key=_env_get(env, entry.get("routing_key_env")))
+
+    def render(self, card: Card, target: Target) -> dict[str, Any]:
+        sev = card.severity.upper()
+        pd_sev = "critical" if sev in ("P0", "CRITICAL") else ("warning" if sev in ("P1", "WARNING") else "info")
+        return {
+            "routing_key": target.routing_key,
+            "event_action": "resolve" if card.meta.get("status") == "resolved" or card.status == "resolved" else "trigger",
+            "dedup_key": str(card.meta.get("dedup_key") or f"keel-stack-{card.event}-{card.title[:64]}"),
+            "payload": {
+                "summary": card.title[:1024],
+                "source": str(card.meta.get("service") or "keel-stack"),
+                "severity": pd_sev,
+                "timestamp": _now_iso(),
+                "custom_details": {"message": _truncate(card.message, self.max_chars), "links": card.links, **card.meta},
+            },
+        }
+
+    def receipt(self, status: int, body: str) -> tuple[bool, bool, str]:
+        early = _http_receipt(status, body)
+        if early:
+            return early
         try:
             parsed = json.loads(body) if body.strip() else {}
             if isinstance(parsed, dict) and parsed.get("status") not in (None, "success"):
@@ -256,7 +439,67 @@ def validate_receipt(provider: str, status: int, body: str) -> tuple[bool, bool,
             pass
         return True, False, f"HTTP {status} (pagerduty ok)"
 
-    return True, False, f"HTTP {status}"
+
+# Provider registry: the only place channel names are spelled out.
+CHANNELS: dict[str, Channel] = {}
+
+
+def register_channel(channel: Channel) -> Channel:
+    CHANNELS[channel.name] = channel
+    return channel
+
+
+for _ch in (FeishuChannel(), SlackChannel(), TelegramChannel(), DiscordChannel(), PagerDutyChannel(), Channel()):
+    register_channel(_ch)
+# Legacy name kept for `notify.provider: alertmanager` configs (generic JSON webhook).
+CHANNELS.setdefault("alertmanager", CHANNELS["webhook"])
+
+
+def get_channel(name: str) -> Channel:
+    return CHANNELS.get((name or "").strip().lower()) or CHANNELS["webhook"]
+
+
+def _now_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def build_payload(
+    provider: str,
+    title: str,
+    message: str,
+    severity: str = "P0",
+    event: str = "alert",
+    color: str = "red",
+    sign_secret: str = "",
+    links: dict[str, str] | None = None,
+    meta: dict[str, Any] | None = None,
+    routing_key: str = "",
+    mentions: list[str] | None = None,
+    chat_id: str = "",
+) -> dict[str, Any]:
+    """Payload for one card on one channel (kept for callers that predate the Channel interface)."""
+    meta = dict(meta or {})
+    card = Card(
+        title=title,
+        message=message,
+        severity=severity,
+        status=str(meta.get("status") or "firing"),
+        event=event,
+        color=color,
+        links=dict(links or {}),
+        meta=meta,
+        mentions=[str(m).strip() for m in (mentions or []) if str(m).strip()],
+    )
+    return get_channel(provider).render(card, Target(chat_id=chat_id, sign_secret=sign_secret, routing_key=routing_key))
+
+
+def validate_receipt(provider: str, status: int, body: str) -> tuple[bool, bool, str]:
+    """Return (ok, retryable, detail) for a channel's HTTP answer.
+
+    HTTP 429, 5xx and channel-level errors that look transient are retryable, so
+    throttling retries with exponential backoff before failing over.
+    """
+    return get_channel(provider).receipt(status, body)
 
 
 def send_reliable(
@@ -276,6 +519,8 @@ def send_reliable(
     timeout: float = 10.0,
     routing_key: str = "",
     user_agent: str = "keel-stack-notify/1",
+    mentions: list[str] | None = None,
+    chat_id: str = "",
 ) -> dict[str, Any]:
     retries = max(1, int(retries))
     retry_delay = max(0.0, float(retry_delay))
@@ -304,6 +549,8 @@ def send_reliable(
                 links=links,
                 meta=meta,
                 routing_key=routing_key,
+                mentions=mentions,
+                chat_id=chat_id,
             )
             req = urllib.request.Request(
                 url,

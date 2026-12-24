@@ -30,6 +30,20 @@ from .storage import (
 ALERT_RELAY_SRC_DIR = REPO_ROOT / "services" / "alert-relay"
 
 
+def relay_build_context(prefix: str = "alert-relay-src") -> dict[str, str]:
+    """alert-relay image sources: app.py + Dockerfile + the shared modules it imports
+    (keel_stack/notify.py -> keel_notify.py, keel_stack/ingest.py -> keel_ingest.py)."""
+    out: dict[str, str] = {}
+    for fname in ("Dockerfile", "app.py"):
+        src = ALERT_RELAY_SRC_DIR / fname
+        if src.is_file():
+            out[f"{prefix}/{fname}"] = src.read_text(encoding="utf-8")
+    pkg = pathlib.Path(__file__).resolve().parent.parent
+    out[f"{prefix}/keel_notify.py"] = (pkg / "notify.py").read_text(encoding="utf-8")
+    out[f"{prefix}/keel_ingest.py"] = (pkg / "ingest.py").read_text(encoding="utf-8")
+    return out
+
+
 def render_all(eff: dict[str, Any], base_dir: pathlib.Path) -> tuple[dict[str, str], dict[str, Any]]:
     """Deterministically render all generated/ files in memory.
 
@@ -79,11 +93,7 @@ def render_all(eff: dict[str, Any], base_dir: pathlib.Path) -> tuple[dict[str, s
     alert_relay_context = "./alert-relay-src"
     if eff["notify"]["provider"] != "alertmanager":
         files["alert-relay/config.json"] = render_alert_relay_config_json(eff, health_services)
-        for fname in ("Dockerfile", "app.py"):
-            src = ALERT_RELAY_SRC_DIR / fname
-            if src.is_file():
-                files[f"alert-relay-src/{fname}"] = src.read_text(encoding="utf-8")
-        files["alert-relay-src/keel_notify.py"] = (pathlib.Path(__file__).resolve().parent.parent / "notify.py").read_text(encoding="utf-8")
+        files.update(relay_build_context())
 
     # 6. Grafana GitOps provisioning
     if eff["grafana"].get("enabled", True):

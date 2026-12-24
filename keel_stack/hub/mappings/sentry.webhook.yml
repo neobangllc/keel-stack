@@ -1,0 +1,53 @@
+# Event source provider: Sentry issue webhooks (internal integration, resource "issue").
+# Served at /ingest/sentry. Sentry has no Feishu integration, so new issues come through the hub.
+# Unified event model: labels provider / project / resource / severity / alertname,
+# annotations title / url, status firing or resolved (resolve.when).
+provider: sentry
+kind: webhook
+name: sentry
+verify:
+  hmac_sha256: { header: Sentry-Hook-Signature, secret_env: SENTRY_CLIENT_SECRET }   # hex HMAC-SHA256 of the body
+match:
+  header: { Sentry-Hook-Resource: issue }
+  jsonpath: { "$.action": [created, unresolved, resolved] }
+alert:
+  alertname: SentryIssue
+  severity: P1
+  severity_rules:
+    - when: { jsonpath: { "$.data.issue.level": [fatal] } }
+      severity: P0
+    - when: { jsonpath: { "$.data.issue.level": [warning, info, debug] } }
+      severity: P2
+  labels:
+    provider: sentry
+    project: { jsonpath: "$.data.issue.project.slug", lookup: projects.by_sentry_project }
+    issue_id: { jsonpath: "$.data.issue.id" }       # Alertmanager label, not a Prometheus series
+  annotations:
+    title: { jsonpath: "$.data.issue.title", max_chars: 200 }
+    description: { jsonpath: "$.data.issue.culprit", max_chars: 300 }
+    url: { jsonpath: "$.data.issue.web_url" }
+resolve:
+  when: { jsonpath: { "$.action": [resolved] } }
+  after: 72h
+examples:
+  - name: new error issue
+    headers: { Sentry-Hook-Resource: issue }
+    body:
+      action: created
+      data:
+        issue:
+          id: "4242"
+          title: "ZeroDivisionError: division by zero"
+          culprit: "app.views in checkout"
+          level: error
+          project: { slug: nichepop-backend }
+          web_url: https://acme.sentry.io/issues/4242/
+    expect: { status: firing, labels: { alertname: SentryIssue, severity: P1, provider: sentry, project: nichepop-backend, issue_id: "4242" } }
+  - name: fatal issue is P0
+    headers: { Sentry-Hook-Resource: issue }
+    body: { action: created, data: { issue: { id: "7", title: "OOM", level: fatal, project: { slug: web } } } }
+    expect: { status: firing, labels: { severity: P0 } }
+  - name: issue resolved
+    headers: { Sentry-Hook-Resource: issue }
+    body: { action: resolved, data: { issue: { id: "4242", title: "ZeroDivisionError: division by zero", level: error, project: { slug: nichepop-backend } } } }
+    expect: { status: resolved, labels: { alertname: SentryIssue, issue_id: "4242" } }

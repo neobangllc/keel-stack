@@ -1,0 +1,37 @@
+# Event source provider: Stripe events. Served at /ingest/stripe.
+# Only ids and event types go into the alert: no amounts, card or customer data.
+provider: stripe
+kind: webhook
+name: stripe
+verify:
+  timestamped_hmac_sha256: { header: Stripe-Signature, secret_env: STRIPE_WEBHOOK_SECRET, tolerance: 5m }
+match:
+  jsonpath: { "$.type": [invoice.payment_failed, invoice.paid, charge.dispute.created, payout.failed] }
+alert:
+  alertname:
+    jsonpath: "$.type"
+    map: { invoice.payment_failed: StripePaymentFailed, invoice.paid: StripePaymentFailed, charge.dispute.created: StripeDispute, payout.failed: StripePayoutFailed }
+  severity: P1
+  severity_rules:
+    - when: { jsonpath: { "$.type": [charge.dispute.created, payout.failed] } }
+      severity: P0
+  labels:
+    provider: stripe
+    resource: { jsonpath: "$.account", default: stripe }
+    object_id: { jsonpath: "$.data.object.id" }
+  annotations:
+    title: { template: "Stripe {{ $.type }} ({{ $.data.object.id }})" }
+    url: { template: "https://dashboard.stripe.com/events/{{ $.id }}" }
+resolve:
+  when: { jsonpath: { "$.type": [invoice.paid] } }   # a later successful payment of the same invoice resolves it
+  after: 72h
+examples:
+  - name: payment failed
+    body: { id: evt_1, type: invoice.payment_failed, data: { object: { id: in_123, customer: cus_9 } } }
+    expect: { status: firing, labels: { alertname: StripePaymentFailed, severity: P1, provider: stripe, object_id: in_123 } }
+  - name: dispute is P0
+    body: { id: evt_2, type: charge.dispute.created, data: { object: { id: dp_1 } } }
+    expect: { status: firing, labels: { alertname: StripeDispute, severity: P0 } }
+  - name: invoice paid resolves the failure
+    body: { id: evt_3, type: invoice.paid, data: { object: { id: in_123 } } }
+    expect: { status: resolved, labels: { alertname: StripePaymentFailed, object_id: in_123 } }
