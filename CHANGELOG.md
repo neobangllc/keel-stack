@@ -2,9 +2,58 @@
 
 All notable changes to `keel-stack` are documented in this file.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-24
 
-- **Design draft: notification hub** (`docs/notification-hub.md`, docs and sample configs only, no behaviour change). keel-stack is repositioned as a small team's alert notification hub, Feishu first, split the Prometheus way. Numeric signals go exporter → Prometheus rules; provider events (webhooks, notification emails) go through a thin ingest layer driven by per-provider mapping files into the Alertmanager API; everything leaves through Alertmanager → alert-relay → Feishu / Slack / Telegram / Discord, with P0/P1/P2 severities. Sample team config and rendered Prometheus / Alertmanager / exporter configs are in `examples/notification-hub/`; CI validates them with promtool and amtool, and runs a `promtool test rules` case for the Supabase disk rule.
+keel-stack is now a **small team's alert notification hub**, Feishu first. It follows the Prometheus ecosystem: numeric signals become exporter → Prometheus rules, and provider events go through a thin ingest layer into the Alertmanager API. Everything leaves through Alertmanager → alert-relay → Feishu / Slack / Telegram / Discord, with P0/P1/P2 severities. Start here: [`docs/notification-hub-quickstart.md`](docs/notification-hub-quickstart.md) (10-minute local demo, no provider account). Design, decisions and interfaces: [`docs/notification-hub.md`](docs/notification-hub.md).
+
+Highlights:
+- **`keel-stack build`** turns one team-level `stack.yml` into `generated/hub/`. The new blocks are `hub`, `resources` (shared resources declared once) and `projects`. The output contains:
+  - Prometheus scrape config and rules: P0/P1/P2 bands per signal, probes, certificate expiry, heartbeats, watchdog;
+  - Alertmanager routing and inhibition;
+  - blackbox and json_exporter configs;
+  - alert-relay config;
+  - a Cloudflare Email Worker;
+  - Docker Compose.
+
+  No credential is ever written to a file: credentials reach containers as Compose secrets from the environment.
+- **Provider modules are data files.** Pull providers:
+  - Supabase: its own Metrics API, scraped directly;
+  - Upstash and Resend: via json_exporter;
+  - generic JSON API;
+  - blackbox probes.
+
+  Push providers: Sentry, Stripe, Supabase notification emails. Teams add their own with `hub.providers_dir` and `hub.mappings`, without code.
+- **Ingest layer** in alert-relay:
+  - `POST /ingest/<name>` and `POST /ingest/email` take JSON, or raw RFC 822 email;
+  - an IMAP poller is also available;
+  - signatures are checked with generic `hmac_sha256` / `timestamped_hmac_sha256`;
+  - alerts are POSTed to Alertmanager `/api/v2/alerts`;
+  - a pushed event and a pulled metric about the same thing share one `alertname`, so Alertmanager inhibits the duplicate.
+- **Channels** behind one interface (`config_errors / target / render / receipt`) with a registry:
+  - Feishu, Slack, Telegram, Discord and generic webhook;
+  - PagerDuty and Better Stack as P0 escalation exits;
+  - a route can fan out to several channels and @-mention on-call.
+- **P2 daily digest.** The default mode buffers P2 in the relay, persisted across restarts, and sends one card at a fixed time and timezone; `keel-stack digest flush` sends it now. The alternative mode uses only Alertmanager's long group interval.
+- **Deploy targets:**
+  - `compose` (self-hosted, first-class);
+  - `grafana-cloud`: Alloy plus relay run locally, and `keel-stack deploy --yes` uploads the rules and the Alertmanager config through the Mimir API, injecting the relay token in memory only.
+- **Operations:**
+  - `keel-stack deploy`, `silence add|list|expire`, `digest show|flush`;
+  - with a `hub:` block, `doctor` reports which notifications are not wired and whether every severity has an exit, and `verify --yes` sends one drill alert per severity;
+  - `--health` keeps the v0.4 checkup.
+- **Conformance tests for each seam:** metric sources (promtool tests of every module's thresholds), event mappings, email sources (including the generated Worker under node), Alertmanager API, channels and deploy targets. A test also forbids provider/channel/target branches in core code.
+
+Fixed:
+- `keel-stack` installed by `install.sh` (a symlink in `~/.local/bin`) now finds its checkout. Before, it failed with "No module named keel_stack".
+
+Deprecated:
+- alert-relay `POST /webhook/sentry` (Sentry straight to the channel) logs a deprecation notice and will be removed in the next minor version. Point Sentry at `/ingest/sentry` instead.
+- `plan` / `apply` are frozen: they stay as an optional wiring helper, and no new providers will be added.
+
+Upgrading from 0.4.0:
+- Nothing changes unless you add a `hub:` block.
+- `sync`, `plan`, `apply`, `doctor` and `verify` behave as before without one.
+- The alert-relay image now includes tzdata and a state directory (`/var/lib/alert-relay`).
 
 ## [0.4.0] - 2026-12-23
 

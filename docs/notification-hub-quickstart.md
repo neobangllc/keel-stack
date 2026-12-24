@@ -1,0 +1,500 @@
+# 告警通知中枢：上手指南
+
+这份指南写给第一次试用的人：在另一台机器、另一个系统里，从零把 keel-stack 的告警通知中枢跑起来。每一步都能直接复制执行。
+
+你会得到这样一套东西：
+
+- 服务商的数值告警和事件告警都按 **P0 / P1 / P2** 分级，送到对应的飞书群（或 Slack / Telegram / Discord）。数值告警包括磁盘、额度、拨测、证书、心跳；事件告警包括 Sentry 新错误、Stripe 扣款失败、服务商通知邮件。
+- 同一个问题合并成一张卡片，问题恢复后会发恢复卡片。
+- P0 没恢复时每 30 分钟提醒一次。
+- P2 每天早上汇总成一条。
+- 维护期间可以静默告警，用一条命令就能演练每一级告警是否真的送达。
+
+设计和接口说明见 [notification-hub.md](notification-hub.md)，里面的 [§18 接口一览](notification-hub.md#18-接口一览) 讲怎么新增服务商、渠道和部署目标。
+
+## 目录
+
+1. [前置条件](#1-前置条件)
+2. [10 分钟本地演示（不需要任何服务商账号）](#2-10-分钟本地演示不需要任何服务商账号)
+3. [接入真实服务](#3-接入真实服务)
+4. [常用操作](#4-常用操作)
+5. [排障：收不到卡片怎么查](#5-排障收不到卡片怎么查)
+6. [升级与卸载](#6-升级与卸载)
+7. [stack.yml 字段参考](#7-stackyml-字段参考)
+
+---
+
+## 1. 前置条件
+
+| 需要什么 | 说明 |
+|---|---|
+| Docker 和 Docker Compose **v2.23 以上** | 生成的 Compose 用 `secrets: { environment: ... }` 把凭据从环境变量交给容器，v2.23 才支持这种写法。用 `docker compose version` 查看版本 |
+| Python 3.10 以上，加上 PyYAML | keel-stack CLI 用 |
+| 一台能被公网访问的机器，或者一条隧道 | 只有接真实服务商时才需要：Sentry、Stripe 和邮件 Worker 要能访问到 alert-relay。本地演示不需要。隧道可以用 `cloudflared tunnel --url http://localhost:9095` 或 `ngrok http 9095` |
+| 飞书群机器人的 webhook | 获取步骤见下文 |
+
+**拿到飞书机器人 webhook：**
+
+1. 打开飞书群，进入 **设置 → 群机器人 → 添加机器人 → 自定义机器人**。
+2. 填好名字，复制得到的 webhook 地址，形如 `https://open.feishu.cn/open-apis/bot/v2/hook/xxxx`。
+3. 可选：在 **安全设置** 里勾选"签名校验"，复制密钥。它就是 `sign_secret`，对应示例里的 `FEISHU_SIGN_SECRET_P0`。
+
+建议建三个群，分别给 P0、P1、P2 用。只想快速试一下的话，三个变量填同一个 webhook 也可以。
+
+**安装 keel-stack**（私有仓库，需要有访问权限）：
+
+```bash
+git clone https://github.com/brizenchi/keel-stack.git
+cd keel-stack && git checkout v0.5.0
+./install.sh                      # 安装到 ~/.local/bin/keel-stack
+keel-stack --version              # keel-stack 0.5.0
+```
+
+---
+
+## 2. 10 分钟本地演示（不需要任何服务商账号）
+
+演示里有一个假的 Supabase：它的指标由你自己 PUT 进 alert-relay。假的 Sentry 事件用 curl 发送。除此之外，Prometheus → Alertmanager → alert-relay → 飞书这条链路和正式部署完全一样。
+
+### 2.1 准备
+
+```bash
+mkdir -p ~/hub-demo && cd ~/hub-demo
+cp <keel-stack 仓库>/examples/notification-hub/demo/stack.yml .
+cat > .env <<EOF
+ALERT_RELAY_WEBHOOK_TOKEN=$(openssl rand -hex 16)
+ALERT_WEBHOOK_P0_PROD=https://open.feishu.cn/open-apis/bot/v2/hook/你的P0群
+ALERT_WEBHOOK_P1_OPS=https://open.feishu.cn/open-apis/bot/v2/hook/你的P1群
+ALERT_WEBHOOK_P2_DIGEST=https://open.feishu.cn/open-apis/bot/v2/hook/你的P2群
+EOF
+```
+
+`ALERT_RELAY_WEBHOOK_TOKEN` 是随机生成的，保护 relay 的所有接收端点。`.env` 只在本机保存，不要提交到仓库。
+
+### 2.2 生成并启动
+
+```bash
+keel-stack build                  # 生成 generated/hub/（Prometheus、Alertmanager、exporter、relay、Compose）
+keel-stack deploy                 # 先看一遍要执行的命令（dry-run）
+keel-stack deploy --yes           # docker compose up -d --build
+keel-stack doctor                 # 每级告警有没有出口、每个项目和服务商接上没有
+```
+
+`doctor` 应该显示三个出口都是 ✅，组件 alert-relay、alertmanager、prometheus 也都是 ✅。刚启动时，`supabase-demo` 的抓取状态可能显示 `pending`，等 15 秒就会变成 `up`。
+
+### 2.3 看到每一种卡片
+
+先把 token 设成变量，方便后面复制：
+
+```bash
+export T=$(grep ALERT_RELAY_WEBHOOK_TOKEN .env | cut -d= -f2)
+```
+
+**P0：磁盘 97%（拉取的数值告警）。** 大约 1 分钟后，P0 群会收到红色卡片 `[P0] [supabase-demo] SupabaseDiskUsageHigh`，并 @所有人。
+
+```bash
+curl -X PUT -H "Authorization: Bearer $T" --data-binary @generated/hub/demo/supabase-demo.P0.prom \
+  http://localhost:9095/demo/metrics/supabase-demo
+```
+
+**恢复卡片。** 把磁盘改回正常值，大约 1 分钟后会收到绿色的 `[RESOLVED]` 卡片。
+
+```bash
+curl -X PUT -H "Authorization: Bearer $T" --data-binary @generated/hub/demo/supabase-demo.normal.prom \
+  http://localhost:9095/demo/metrics/supabase-demo
+```
+
+**P1：Sentry 新错误（推送的事件告警）。** 10 到 30 秒后，P1 群会收到橙色卡片。卡片的项目显示为 `demo-app`，因为 `demo-backend` 是这个项目的别名。
+
+```bash
+curl -H "Authorization: Bearer $T" -H "Sentry-Hook-Resource: issue" -H "Content-Type: application/json" \
+  -d '{"action":"created","data":{"issue":{"id":"101","title":"ZeroDivisionError: division by zero","culprit":"app.checkout","level":"error","project":{"slug":"demo-backend"},"web_url":"https://sentry.io/issues/101/"}}}' \
+  http://localhost:9095/ingest/sentry
+```
+
+把同一个 issue 标记为已解决，会收到恢复卡片：
+
+```bash
+curl -H "Authorization: Bearer $T" -H "Sentry-Hook-Resource: issue" -H "Content-Type: application/json" \
+  -d '{"action":"resolved","data":{"issue":{"id":"101","title":"ZeroDivisionError: division by zero","level":"error","project":{"slug":"demo-backend"}}}}' \
+  http://localhost:9095/ingest/sentry
+```
+
+**P2：进入每日汇总。** `level: warning` 会被定为 P2。P2 不会立刻发送，而是先缓冲在 relay 里，每天 09:00（`Asia/Shanghai`）汇总成一条。演示时可以手动触发：
+
+```bash
+curl -H "Authorization: Bearer $T" -H "Sentry-Hook-Resource: issue" -H "Content-Type: application/json" \
+  -d '{"action":"created","data":{"issue":{"id":"102","title":"Deprecated API used","level":"warning","project":{"slug":"demo-backend"}}}}' \
+  http://localhost:9095/ingest/sentry
+keel-stack digest show            # 看缓冲里有什么
+keel-stack digest flush           # 立刻发送 P2 汇总卡片
+```
+
+**心跳。** 演示项目声明了心跳 `demo-nightly-job`，`max_age` 是 3 分钟。启动 3 分钟后如果一直没人上报，P1 群会收到 `HeartbeatMissed`。上报一次心跳就会恢复：
+
+```bash
+curl -H "Authorization: Bearer $T" http://localhost:9095/heartbeat/demo-nightly-job
+```
+
+**服务商通知邮件。** 这一步模拟邮件接入：Cloudflare Worker、IMAP 和通用 HTTP 三种接入方式，最后都走这个端点。
+
+```bash
+printf 'From: Supabase <noreply@supabase.com>\r\nSubject: Your project abcdefghijklmnopqrst is running out of disk space\r\nDate: Thu, 24 Dec 2026 07:12:00 +0000\r\n\r\nDisk usage reached 86%%.\r\n' > mail.eml
+curl -H "Authorization: Bearer $T" -H "Content-Type: message/rfc822" --data-binary @mail.eml http://localhost:9095/ingest/email
+```
+
+这封邮件会变成 `SupabaseDiskUsageHigh`（P1），和拉取的磁盘告警用同一个告警名。这时如果磁盘指标正处在 P0，Alertmanager 会用 P0 抑制这条邮件告警，避免重复通知。
+
+**一条命令演练每一级出口：**
+
+```bash
+keel-stack verify --yes --flush-digest     # 依次发 P0 / P1 / P2 测试告警，确认 relay 都送达了，然后自动恢复
+```
+
+### 2.4 结束演示
+
+```bash
+docker compose --env-file .env -f generated/hub/docker-compose.yml down -v    # -v 同时删除数据卷（Prometheus、Alertmanager、relay 状态）
+```
+
+---
+
+## 3. 接入真实服务
+
+### 3.1 从示例开始
+
+```bash
+mkdir -p ~/acme-hub && cd ~/acme-hub
+cp <keel-stack 仓库>/examples/notification-hub/stack.yml .
+mkdir -p mappings && cp <keel-stack 仓库>/examples/notification-hub/mappings/*.yml mappings/
+```
+
+示例按团队写：一份 `stack.yml` 管所有项目，几个项目共用的资源只写一次（`resources` 下的 `used_by`）。先按你的情况改三处：
+
+- `name`；
+- `hub.public_url`：relay 的公网地址，必须是 https；
+- `hub.routes` 和 `projects`。
+
+用不到的资源直接删掉，不用的渠道（比如 Telegram）也删掉。然后执行：
+
+```bash
+keel-stack build                    # 会生成 generated/hub/.env.example，列出所有要设置的变量
+cp generated/hub/.env.example .env  # 逐项填值，不用的留空
+```
+
+**把 relay 暴露到公网。** 生产环境可以放在 Dokploy 或其他平台的反向代理后面：把 `https://hub.你的域名` 转发到这台机器的 9095 端口。临时试用可以用隧道：
+
+```bash
+cloudflared tunnel --url http://localhost:9095     # 把打印出来的 https 地址填到 hub.public_url，然后重新 build
+```
+
+`deploy --yes` 之后，`curl https://hub.你的域名/healthz` 应该返回 `{"status": "ok", ...}`。
+
+### 3.2 Supabase：指标和通知邮件
+
+**拉取指标**（磁盘 ≥80% 报 P1，≥95% 报 P0）：
+
+1. 打开 Supabase Dashboard → 你的项目 → **Project Settings → API Keys**，复制 **secret key**（以 `sb_secret_` 开头）。旧项目用 `service_role` key。
+2. 在 `.env` 里写 `SUPABASE_MAIN_SECRET_KEY=sb_secret_...`，并在 `stack.yml` 里填好 `resources.supabase-main.project_ref`。project ref 是项目 URL 里那 20 位小写字母。
+3. 执行 `keel-stack build && keel-stack deploy --yes`。打开 `http://localhost:9090/targets`，`hub/supabase-main` 应该是 **UP**。
+
+> ⚠️ **风险说明。** Supabase 的 Metrics API 只接受 secret key，而 secret key 拥有项目 API 的完整权限。keel-stack 只把它放在中枢的 `.env` 里，以 Compose secret 的形式交给 Prometheus，不会写进任何生成的文件。请限制这台机器的访问权限；key 泄露时，到 Supabase 后台轮换。
+>
+> 不想给 key 也可以：删掉 `credentials`，keel-stack 会给出警告并关闭拉取，只用下面的邮件推送。
+>
+> **需核实：** 指标名 `node_filesystem_*{mountpoint="/data"}` 中 `/data` 这个挂载点，要在真实项目上确认一次：
+>
+> ```bash
+> curl -u service_role:$SUPABASE_MAIN_SECRET_KEY https://<ref>.supabase.co/customer/v1/privileged/metrics | grep node_filesystem_size
+> ```
+>
+> 如果挂载点不同，复制 `keel_stack/hub/providers/supabase.yml` 到你的 `providers/` 目录，改掉 `mountpoint`，再在 `stack.yml` 里设 `hub.providers_dir: providers`。
+
+**通知邮件**（Supabase 的平台告警只发邮件）。默认方案是 Cloudflare Email Worker，它的代码由 `keel-stack build` 生成在 `generated/hub/email-worker/`：
+
+1. 你的域名要托管在 Cloudflare。打开 **Email → Email Routing**，启用后按提示添加 MX 记录。
+2. 部署 Worker：
+
+   ```bash
+   cd generated/hub/email-worker
+   npx wrangler deploy
+   npx wrangler secret put HUB_TOKEN        # 填 ALERT_RELAY_WEBHOOK_TOKEN 的值
+   ```
+
+   `wrangler.toml` 里的 `HUB_URL` 来自 `hub.public_url`。建议同时把 `BACKUP_EMAIL` 设成一个已验证的邮箱：每封邮件都会再转发一份过去，中枢挂了也不会丢。
+3. 在 **Email Routing → Routing rules** 里新建一个自定义地址，比如 `alerts@你的域名`，Action 选 **Send to a Worker**，再选中刚部署的 Worker。
+4. 让 Supabase 的邮件到达这个地址。Supabase 只发给账号或组织的邮箱，所以要在那个邮箱里加一条自动转发规则：发件人是 `supabase.com` 时，转发到 `alerts@你的域名`。
+
+邮件按发件人和标题关键词匹配（映射文件 `keel_stack/hub/mappings/supabase.email.yml`）。**需核实：** Supabase 实际的发件地址和标题措辞，收到第一封真实邮件后要核对一次。
+
+**不用 Cloudflare 的话：**
+
+- **通用 HTTP。** 任何"邮件转 webhook"服务（Mailgun、Postmark、SendGrid 的 inbound 等）都可以把邮件 POST 到 `https://hub.你的域名/ingest/email`，带上 `Authorization: Bearer <token>`。请求体有两种形式：
+  - JSON：`{"from","subject","text","received_at"}`；
+  - 原始邮件：`Content-Type: message/rfc822`。
+- **IMAP。** 让中枢直接轮询一个邮箱：
+
+  ```yaml
+  hub:
+    email_ingest: [imap]
+    imap: { host: "${IMAP_HOST}", user: "${IMAP_USER}", password: "${IMAP_PASSWORD}", folder: Alerts, interval_seconds: 60 }
+  ```
+
+  relay 每分钟读一次未读邮件；读过的邮件会被标为已读。Gmail 需要使用"应用专用密码"。
+
+### 3.3 Sentry：新错误进中枢
+
+Sentry 没有飞书集成，所以新问题经中枢发送：
+
+1. 打开 Sentry → **Settings → Developer Settings → Custom Integrations → Create New Integration → Internal Integration**。
+2. **Webhook URL** 填 `https://hub.你的域名/ingest/sentry?token=<ALERT_RELAY_WEBHOOK_TOKEN>`。
+3. **Permissions** 里给 Issue & Event 只读权限；**Webhooks** 里勾选 **issue**（created / resolved）。保存。
+4. 复制集成页上的 **Client Secret**，在 `.env` 里写 `SENTRY_CLIENT_SECRET=...`，然后重新执行 `deploy --yes`。之后 relay 会校验 `Sentry-Hook-Signature`。
+5. 把 Sentry 项目的 slug 写进对应项目的 `projects.<名字>.aliases`，告警就会显示成你的项目名。
+
+级别映射：`fatal` → P0，`error` → P1，`warning`、`info`、`debug` → P2。在 Sentry 里点"Resolve"会发出恢复卡片；没人处理时，告警 72 小时后自动结束。
+
+> 旧的 `/webhook/sentry`（v0.4 的 Sentry 直连飞书）在 v0.5.x 期间仍然可用，但会在日志里打弃用提示，下一个小版本移除。新配置请改用 `/ingest/sentry`。
+
+### 3.4 Stripe：扣款失败、争议
+
+1. 打开 Stripe Dashboard → **Developers → Webhooks → Add endpoint**（新版界面叫 Workbench → Webhooks）。
+2. **Endpoint URL** 填 `https://hub.你的域名/ingest/stripe?token=<ALERT_RELAY_WEBHOOK_TOKEN>`。
+3. 选择事件：`invoice.payment_failed`、`invoice.paid`、`charge.dispute.created`、`payout.failed`。
+4. 保存后点 **Reveal signing secret**，在 `.env` 里写 `STRIPE_WEBHOOK_SECRET=whsec_...`，然后执行 `deploy --yes`。relay 会校验 `Stripe-Signature`，允许 5 分钟的时间误差。
+
+级别：扣款失败是 P1；争议和打款失败是 P0。同一张发票后来付款成功（`invoice.paid`）会自动恢复。告警里只有事件类型和对象 ID，不包含金额和客户信息。
+
+### 3.5 Upstash、Resend：额度
+
+| 服务商 | 去哪里拿凭据 | `.env` | 告警 |
+|---|---|---|---|
+| Upstash Redis | Console → **Account → Management API → Create API key**；`database_id` 在数据库详情页 | `UPSTASH_EMAIL`（账号邮箱）、`UPSTASH_API_KEY` | 存储用量占上限：≥80% 报 P1，≥95% 报 P0 |
+| Resend | Dashboard → **API Keys**（任何 key 都能读 `/usage`） | `RESEND_API_KEY` | 月度额度 ≥80% 报 P1、≥95% 报 P0；免费版另有每日额度 |
+
+这两家是通过 json_exporter 读取官方 JSON API 的：
+
+- Upstash 读 `/v2/redis/stats/{id}` 的 `current_storage`，以及 `/v2/redis/database/{id}` 的 `db_disk_threshold`；
+- Resend 读 `GET /usage` 的 `emails.monthly.used` 和 `emails.monthly.limit`。
+
+**需核实：** 字段名取自官方 OpenAPI 文档，还没有用真实账号验证过。
+
+### 3.6 拨测和证书
+
+在项目下写 `probes`，就会自动检查三件事：
+
+- 可用性：`tier: critical` 的项目挂 3 分钟报 P0，其他项目挂 5 分钟报 P1；
+- 响应时间：10 分钟平均超过 2 秒报 P2；
+- 证书剩余天数：少于 14 天报 P2，少于 7 天报 P1，少于 2 天报 P0。
+
+```yaml
+projects:
+  nichepop:
+    tier: critical
+    probes: [https://nichepop.com/healthz]
+```
+
+**定时任务心跳：** 在项目下声明 `heartbeats`，任务每次跑完后 curl 一次：
+
+```bash
+curl -fsS "https://hub.你的域名/heartbeat/nichepop-nightly-export?token=$TOKEN"
+```
+
+超过 `max_age` 没有上报就报 P1，一次都没上报过也报 P1。
+
+### 3.7 Better Stack、PagerDuty：P0 升级（可选）
+
+默认情况下，P0 不会转给外部值班工具，只是未恢复时每 30 分钟重复提醒一次。需要电话、排班或"未确认就升级"时，可以加一个升级出口：
+
+```yaml
+hub:
+  tiers:
+    P0:
+      route: p0_prod
+      escalate: { channel: pagerduty, routing_key: "${PAGERDUTY_ROUTING_KEY}" }   # PagerDuty Events API v2
+      # 或者：escalate: { channel: betterstack, webhook: "${BETTERSTACK_INCOMING_WEBHOOK}" }
+```
+
+**Better Stack 的设置**（**需核实**，界面名称以实际为准）：
+
+1. 打开 Uptime → **Integrations → Importing data → Incoming webhook → Add**，复制生成的 URL，填到 `BETTERSTACK_INCOMING_WEBHOOK`。
+2. 在这个集成的设置里，把 Alert ID 设为 `incident.id`。
+3. 把 "Resolve incident" 设为：`incident.status` 包含 `resolved`。
+
+如果 Better Stack 自己的通知（邮件、Slack 等）已经能送到团队的群，就在 `resources` 里给它写 `delivery: native`。这样中枢只记录"已覆盖"，不会重复转发。
+
+### 3.8 Grafana Cloud 部署
+
+这种部署方式不需要自己跑 Prometheus 和 Alertmanager。只需要改一行配置：
+
+```yaml
+hub:
+  target: grafana-cloud
+  public_url: https://hub.你的域名     # 必填：Grafana Cloud 的 Alertmanager 要能访问到 relay
+```
+
+在 `.env` 里填以下变量，值都在 Grafana Cloud Portal 的 stack 详情里：
+
+| 变量 | 值 |
+|---|---|
+| `GRAFANA_CLOUD_PROM_URL` | Prometheus 卡片 → **Details** 里的 URL 去掉末尾的 `/push`，形如 `https://prometheus-prod-xx.grafana.net/api/prom` |
+| `GRAFANA_CLOUD_PROM_USER` | 同一页的 User（数字） |
+| `GRAFANA_CLOUD_AM_URL` | Alertmanager 的地址，形如 `https://alertmanager-prod-xx.grafana.net` |
+| `GRAFANA_CLOUD_AM_USER` | Alertmanager 的 User（数字） |
+| `GRAFANA_CLOUD_API_KEY` | Access Policy token，需要 `metrics:write`、`rules:write`、`alerts:write` 权限 |
+
+```bash
+keel-stack build
+keel-stack deploy           # dry-run：列出要上传的规则组、Alertmanager 配置和要启动的容器
+keel-stack deploy --yes     # 上传规则和 Alertmanager 配置，再启动 Alloy、exporter 和 relay
+```
+
+`deploy --yes` 会做这几件事：
+
+- 把每个规则组 POST 到 `$GRAFANA_CLOUD_PROM_URL/config/v1/rules/keel-stack-hub`；
+- 把 Alertmanager 配置 POST 到 `$GRAFANA_CLOUD_AM_URL/api/v1/alerts`；
+- relay token 只在上传时写进配置，`generated/hub/` 里的文件始终只有占位符。
+
+**需核实：** 这两个上传接口按 Mimir HTTP API 实现，还没有用真实的 Grafana Cloud stack 验证过。如果上传失败，可以用 mimirtool 手动上传：
+
+```bash
+mimirtool rules load --address=$GRAFANA_CLOUD_PROM_URL --id=$GRAFANA_CLOUD_PROM_USER --key=$GRAFANA_CLOUD_API_KEY generated/hub/prometheus/rules/hub.rules.yml
+# 先把文件里的 __ALERT_RELAY_WEBHOOK_TOKEN__ 换成真实 token（临时文件，用完删掉），再执行：
+mimirtool alertmanager load --address=$GRAFANA_CLOUD_AM_URL --id=$GRAFANA_CLOUD_AM_USER --key=$GRAFANA_CLOUD_API_KEY /tmp/am.yml
+```
+
+手动上传之后，不要再执行 `deploy --yes`（它会重新上传）。直接启动本地部分：`docker compose --env-file .env -f generated/hub/docker-compose.yml up -d --build`。
+
+---
+
+## 4. 常用操作
+
+| 想做什么 | 命令或做法 |
+|---|---|
+| 看接线状况 | `keel-stack doctor`：每级出口是否可用、每个服务商拉取和推送的状态、组件是否在线。`--offline` 不访问运行中的服务；`--json` 输出机器可读格式；`--fail-on missing` 有问题时退出码为 1，适合放进 CI |
+| 演练每级出口 | `keel-stack verify --yes`，加 `--severity P0` 只测一级，加 `--flush-digest` 让 P2 立刻发送 |
+| 静默 | `keel-stack silence add alertname=SupabaseDiskUsageHigh resource=supabase-main --for 2h --comment "扩容中"`；查看用 `keel-stack silence list`；取消用 `keel-stack silence expire <id>`。也可以在 Alertmanager 界面 `http://localhost:9093` 里操作。注意：Prometheus 和 Alertmanager 只监听本机 127.0.0.1，远程查看请用 SSH 端口转发 |
+| 改阈值 | 在 `resources.<名字>.pull` 里写 `disk: { P1: 0.85, P0: 0.97, for: 10m }`；拨测类的阈值写在 `hub.probe_signals`，比如 `slow: { P2: 3 }`。改完执行 `keel-stack build && keel-stack deploy --yes` |
+| 关掉某个信号 | `pull: { disk: false }` |
+| 加项目 | 在 `projects` 下加一项（`tier`、`probes`、`heartbeats`、`aliases`），然后重新 build 和 deploy。另一种方式是在 `stack.yml` 里写 `health_sources: [../*/ops/health.yml]`，自动发现 keel 生成的 `health.yml`，读取其中的 tier、探测地址和心跳；`projects` 里已有的项目以 `projects` 为准 |
+| 几个项目共用一个资源 | 资源在 `resources` 里只写一次，用 `used_by: [a, b, c]` 列出使用它的项目；卡片上会显示"影响项目" |
+| 加服务商（事件） | 写一个映射文件（参考 `examples/notification-hub/mappings/acme-billing.webhook.yml`），在 `hub.mappings` 里列出，然后 build。它会出现在 `/ingest/<name>`。不需要写代码 |
+| 加服务商（数值） | 有 JSON API 的服务商用 `provider: json`，在资源里写 `url`、`metrics`（JSONPath）和 `alerts`；也可以在 `hub.providers_dir` 里放一个模块文件。详见 [notification-hub.md §18](notification-hub.md#18-接口一览) |
+| 换成 Slack、Telegram 或 Discord | 改 `hub.routes`，示例见下方 |
+| @值班 | `hub.mentions.oncall: { feishu: ou_xxx, slack: U123, telegram: "@name", discord: "123456" }`，再在 `tiers.P0.mention: [oncall]` 里引用。飞书的 `all` 表示 @所有人 |
+| 改汇总时间 | `tiers.P2.digest: { mode: relay, at: "08:30" }`，时区用 `hub.timezone`。如果想完全交给 Alertmanager，设 `mode: alertmanager`：不需要 relay 缓冲，但每天发送的时刻不固定 |
+
+换渠道的写法：
+
+```yaml
+hub:
+  routes:
+    p1_ops:
+      - { channel: slack, webhook: "${SLACK_WEBHOOK_P1}" }          # Slack Incoming Webhook
+      - { channel: discord, webhook: "${DISCORD_WEBHOOK_P1}" }      # 频道 → 编辑 → 整合 → Webhook
+    p0_prod:
+      - { channel: telegram, bot_token: "${TELEGRAM_BOT_TOKEN}", chat_id: "${TELEGRAM_CHAT_P0}" }   # @BotFather 建 bot，把 bot 拉进群
+```
+
+一个路由可以同时列多个渠道，每个渠道独立发送、独立重试。只要有一个渠道送达，就算送达。
+
+---
+
+## 5. 排障：收不到卡片怎么查
+
+按告警经过的顺序逐段查：
+
+1. **数据进来了吗？**
+   - 数值类：打开 Prometheus `http://localhost:9090/targets`，看对应的 job 是不是 UP。不是的话，`Last Error` 会写原因，比如 401 表示凭据有问题。
+   - 事件类：`curl -s localhost:9095/metrics | grep keel_hub_ingest_total`，看 `accepted`、`ignored`、`rejected`、`error` 各有多少次。
+     - `ignored`：没有映射文件匹配上，检查 header、事件类型、发件人和标题关键词；
+     - `rejected`：签名不对，检查 `SENTRY_CLIENT_SECRET` 或 `STRIPE_WEBHOOK_SECRET`；
+     - 401：token 不对，检查 URL 里的 `?token=` 或请求的 `Authorization` 头。
+2. **规则触发了吗？** Prometheus 的 `http://localhost:9090/alerts` 会显示 pending 或 firing。告警有 `for` 持续时间，要等这段时间过去才会触发（演示模式是 30 秒）。
+3. **Alertmanager 收到了吗？** 打开 `http://localhost:9093`，看告警是否在列表里，是否被静默（Silences），或者被更高级别的同类告警抑制了。被抑制是正常的。
+4. **relay 发出去了吗？** 先看日志：
+
+   ```bash
+   docker compose --env-file .env -f generated/hub/docker-compose.yml logs -f alert-relay
+   ```
+
+   发送失败时日志里有 `delivery failed route=... channel=...: ...`。常见原因：
+   - 飞书返回 `code=19021`：签名不对，或者机器时间偏差太大；
+   - 飞书返回其他非 0 的 code：看日志里的 `msg`，常见是 webhook 地址错了，或者机器人被移出了群；
+   - Telegram 返回 403：bot 不在群里。
+
+   `curl -s localhost:9095/metrics | grep channel_deliveries` 可以按渠道查看送达和失败的次数。
+5. **P2 一直没收到？** 这是正常的，P2 每天 `digest.at` 才发送。用 `keel-stack digest show` 查看缓冲，用 `keel-stack digest flush` 立刻发送。
+6. **一条命令整体检查：** `keel-stack doctor` 会把上面每一段的结论汇总在一起。
+
+---
+
+## 6. 升级与卸载
+
+**升级：**
+
+```bash
+cd <keel-stack 仓库> && git fetch && git checkout v0.5.x && ./install.sh
+cd ~/acme-hub && keel-stack build && keel-stack deploy --yes    # 只会重建有变化的容器；relay 状态在数据卷里，不会丢
+```
+
+CHANGELOG 里会写明不兼容的改动。生成的文件不要手工修改，每次 build 都会覆盖。CI 里可以用 `keel-stack build --check` 发现没有提交的生成结果漂移。
+
+**卸载：**
+
+```bash
+docker compose --env-file .env -f generated/hub/docker-compose.yml down       # 停止
+docker compose --env-file .env -f generated/hub/docker-compose.yml down -v    # 同时删除数据：Prometheus、Alertmanager 静默记录、relay 的汇总缓冲和心跳
+rm -rf generated/hub
+```
+
+另外要在服务商那边删掉指向中枢的 webhook（Sentry 集成、Stripe endpoint），删掉 Cloudflare Email Routing 的规则和 Worker（`npx wrangler delete`）。Grafana Cloud 部署还要删除规则命名空间 `keel-stack-hub`，并清空 Alertmanager 配置。
+
+---
+
+## 7. stack.yml 字段参考
+
+只列中枢相关的字段（`hub`、`resources`、`projects`）；v0.4 的其他字段不变。所有凭据都必须写成 `${VAR}` 引用，写字面值会被拒绝。机器可读的 schema 见 [`.keel-stack/schema.json`](../.keel-stack/schema.json)。
+
+### `hub`
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `target` | `compose` | 部署目标：`compose`（自建）或 `grafana-cloud` |
+| `public_url` | — | relay 的公网地址。使用 `grafana-cloud` 时必填；邮件 Worker 的 `HUB_URL` 也取这个值 |
+| `timezone` | `UTC` | P2 汇总用的时区，IANA 格式，比如 `Asia/Shanghai` |
+| `demo` | `false` | 演示模式：所有 `for` 缩短为 30 秒，抓取间隔改为 15 秒 |
+| `routes.<名字>` | — | 渠道列表。每项写 `channel`，再加这个渠道需要的 `${VAR}` 设置：<br>• feishu：`webhook`，可选 `sign_secret`<br>• slack：`webhook`<br>• discord：`webhook`<br>• telegram：`bot_token`、`chat_id`<br>• pagerduty：`routing_key`，可选 `url`<br>• betterstack：`webhook`<br>• 通用 webhook：`webhook` |
+| `tiers.P0` / `P1` / `P2` | 路由分别是 `p0_prod`、`p1_ops`、`p2_digest`；重复间隔分别是 30m、4h、24h | 每级用哪个 `route`、`repeat`（未恢复时多久重复一次）、`mention`（@谁，写 `hub.mentions` 里的名字）、`escalate`（只用于 P0：额外的升级渠道） |
+| `tiers.P2.digest` | `{mode: relay, at: "09:00"}` | `relay`：在固定时间汇总，缓冲写在磁盘上，重启不丢；`alertmanager`：用长 `group_interval`，发送时刻不固定 |
+| `mentions.<名字>` | — | 每个渠道里的 ID，比如 `{feishu: ou_xxx, telegram: "@x", slack: U123, discord: "123"}` |
+| `email_ingest` | `[http]` | 邮件接入方式，可以多选：`cloudflare-worker`（会生成 Worker 代码）、`http`、`imap`、`none` |
+| `imap` | — | 使用 `imap` 时必填：`host`、`user`、`password`（都写 `${VAR}`），可选 `port`、`folder`、`interval_seconds` |
+| `mappings` | `[]` | 团队自己的事件映射文件，路径相对于 `stack.yml` |
+| `providers_dir` | — | 团队自己的服务商模块目录；和内置模块同名时，覆盖内置的 |
+| `probe_signals` | — | 覆盖拨测类阈值，比如 `{slow: {P2: 3}, cert_days: {P1: 10}}` |
+| `discover_projects` | `true` | 是否从 `health_sources` 补充项目 |
+
+### `resources.<名字>`
+
+| 字段 | 说明 |
+|---|---|
+| `provider` | 服务商模块名。内置的有 `supabase`、`upstash`、`resend`、`json`、`sentry`、`stripe`、`betterstack` |
+| `delivery` | `hub`（默认）或 `native`。`native` 表示服务商自己的通知已经能到群，中枢只记录"已覆盖" |
+| `credentials` | 凭据，键名由模块规定，值写 `${VAR}`：<br>• supabase：`secret_key`<br>• upstash：`email`、`api_key`<br>• resend：`api_key`<br>• sentry：`client_secret`<br>• stripe：`webhook_secret`<br>缺少拉取需要的凭据时，拉取自动关闭 |
+| `pull` | 覆盖阈值，比如 `{disk: {P1: 0.8, P0: 0.95, for: 10m}}`；写 `{disk: false}` 关闭这个信号；写 `false` 关闭全部拉取 |
+| `push` | 接收哪些推送：`[email]`、`[webhook]`。默认是模块支持的全部 |
+| `used_by` | 使用这个资源的项目，会显示在卡片上 |
+| `demo` | 演示数据源：指标从 relay 的 `/demo/metrics/<名字>` 读取 |
+| 模块要求的 ID 字段 | supabase 写 `project_ref`，upstash 写 `database_id`。邮件里出现这个 ID 时，会被识别为这个资源 |
+| `url` / `metrics` / `basic` / `alerts` | 只用于 `provider: json`，自定义 JSON API 的地址、指标、认证和告警规则 |
+
+### `projects.<名字>`
+
+| 字段 | 说明 |
+|---|---|
+| `tier` | `critical`、`standard`（默认）或 `best-effort`。`critical` 的项目拨测失败报 P0，其余报 P1 |
+| `probes` | 拨测的 URL 列表 |
+| `heartbeats` | `[{name, max_age}]`，上报地址是 `/heartbeat/<name>` |
+| `aliases` | 其他系统里的名字，比如 Sentry 项目的 slug。事件里出现这些名字时，会被识别为这个项目 |
+| `runbook` | 处理手册的链接 |

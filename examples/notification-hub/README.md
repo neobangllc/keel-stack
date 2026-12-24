@@ -1,6 +1,6 @@
 # Example: notification hub
 
-How to use it, step by step (Chinese): `docs/notification-hub-quickstart.md`. Design and interfaces: [`docs/notification-hub.md`](../../docs/notification-hub.md).
+How to use it, step by step (Chinese): [`docs/notification-hub-quickstart.md`](../../docs/notification-hub-quickstart.md). Design and interfaces: [`docs/notification-hub.md`](../../docs/notification-hub.md).
 
 | Path | What it is |
 |---|---|
