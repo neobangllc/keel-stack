@@ -1,0 +1,81 @@
+# Notification hub for a whole team (docs/notification-hub.md, docs/notification-hub-quickstart.md).
+# This file decides severities and where notifications go; .env holds the connection keys.
+#   keel-stack validate   # offline format check (also run by build)
+#   keel-stack build      # -> generated/hub/: native configs for YOUR Prometheus, Alertmanager, exporters, alert-relay
+# Everything else (mounting, reloading, test alerts, silences) is done by people: generated/hub/RUNNING.md.
+# Credentials are ${VAR} references only; values live in .env / the environment, never here.
+version: 1
+name: acme
+
+hub:
+  target: self-hosted                   # self-hosted (your Prometheus + Alertmanager) | grafana-cloud
+  public_url: https://hub.acme.dev      # alert-relay as seen from the internet (providers, email Worker)
+  timezone: Asia/Shanghai
+  routes:
+    p0_prod:
+      - { channel: feishu, webhook: "${ALERT_WEBHOOK_P0_PROD}", sign_secret: "${FEISHU_SIGN_SECRET_P0}" }
+      - { channel: telegram, bot_token: "${TELEGRAM_BOT_TOKEN}", chat_id: "${TELEGRAM_CHAT_P0}" }
+    p1_ops:
+      - { channel: feishu, webhook: "${ALERT_WEBHOOK_P1_OPS}" }
+    p2_digest:
+      - { channel: feishu, webhook: "${ALERT_WEBHOOK_P2_DIGEST}" }
+    # Other channels: { channel: slack, webhook: ${SLACK_WEBHOOK} } | { channel: discord, webhook: ${DISCORD_WEBHOOK} }
+  tiers:
+    P0:
+      route: p0_prod
+      mention: [oncall]
+      repeat: 30m                       # not resolved -> remind every 30 minutes
+      # escalate: { channel: pagerduty, routing_key: "${PAGERDUTY_ROUTING_KEY}" }
+      # escalate: { channel: betterstack, webhook: "${BETTERSTACK_INCOMING_WEBHOOK}" }
+    P1: { route: p1_ops }
+    P2:
+      route: p2_digest
+      digest: { mode: relay, at: "09:00" }   # relay: fixed time, buffered on disk | alertmanager: long group_interval
+  mentions:
+    oncall: { feishu: ou_0123456789abcdef, telegram: "@acme_oncall" }
+  email_ingest: [cloudflare-worker, http]    # + imap (set hub.imap.host/user/password)
+  mappings: [mappings/acme-billing.webhook.yml]
+
+resources:
+  supabase-main:                        # one database shared by three projects: declared once
+    provider: supabase
+    project_ref: abcdefghijklmnopqrst
+    credentials: { secret_key: "${SUPABASE_MAIN_SECRET_KEY}" }   # without it: email push only
+    pull: { disk: { P1: 0.80, P0: 0.95 } }
+    push: [email]
+    used_by: [nichepop, shopkit, ledger]
+  upstash-cache:
+    provider: upstash
+    database_id: 0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b
+    credentials: { email: "${UPSTASH_EMAIL}", api_key: "${UPSTASH_API_KEY}" }
+    used_by: [nichepop, shopkit]
+  resend-mail:
+    provider: resend
+    credentials: { api_key: "${RESEND_API_KEY}" }
+    used_by: [nichepop, shopkit, ledger]
+  sentry-acme:
+    provider: sentry
+    credentials: { client_secret: "${SENTRY_CLIENT_SECRET}" }
+    used_by: [nichepop, shopkit, ledger]
+  stripe-acme:
+    provider: stripe
+    credentials: { webhook_secret: "${STRIPE_WEBHOOK_SECRET}" }
+    used_by: [nichepop]
+  betterstack-acme:
+    provider: betterstack
+    delivery: native                    # Better Stack notifies the team itself; the hub only records it
+    used_by: [nichepop, shopkit, ledger]
+
+projects:
+  nichepop:
+    tier: critical                      # probe down -> P0 (3m); others -> P1 (5m)
+    aliases: [nichepop-backend, nichepop-web]   # Sentry project slugs
+    probes: [https://nichepop.com/healthz]
+    heartbeats: [{ name: nichepop-nightly-export, max_age: 26h }]
+  shopkit:
+    tier: standard
+    aliases: [shopkit]
+    probes: [https://shopkit.acme.dev/healthz]
+  ledger:
+    tier: best-effort
+    probes: [https://ledger.acme.dev/healthz]

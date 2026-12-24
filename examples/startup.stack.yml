@@ -1,9 +1,9 @@
 # yaml-language-server: $schema=../.keel-stack/schema.json
 # Startup setup: hosted services for every capability. alert-relay (the published
 # image ghcr.io/brizenchi/keel-stack-relay) turns Sentry alerts into Feishu cards;
-# run it yourself (docs/notification-hub-run.md). `keel-stack plan` / `apply` wire Sentry and Better Stack,
-# `keel-stack doctor` shows the level each service reaches, and
-# `keel-stack verify` proves alerts arrive.
+# run it yourself (docs/notification-hub-run.md). This file only declares which provider covers
+# each capability (the health contract); `keel-stack validate` checks it offline. Wiring the
+# providers is done by hand (since v0.8.0 no command connects to a provider).
 version: 1
 name: startup-health
 

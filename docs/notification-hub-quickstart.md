@@ -30,7 +30,7 @@ keel-stack **只接入已经部署好的服务**：它生成配置并检查接�
 
 | 需要什么 | 说明 |
 |---|---|
-| 已经部署好的组件 | 二选一：<br>• **A. 自己部署**：Prometheus、Alertmanager、blackbox_exporter、alert-relay，用 Docker、Dokploy、Kubernetes 或其他方式都可以。版本参考：[`prom/prometheus:v2.55.1`](https://hub.docker.com/r/prom/prometheus)、[`prom/alertmanager:v0.27.0`](https://hub.docker.com/r/prom/alertmanager)、[`prom/blackbox-exporter:v0.25.0`](https://hub.docker.com/r/prom/blackbox-exporter)、`ghcr.io/brizenchi/keel-stack-relay:0.7.0`。对接要点见 [对接已部署的组件](notification-hub-run.md)。<br>• **B. Grafana Cloud 免费版**：Prometheus 和 Alertmanager 由 Grafana Cloud 托管，你只需要运行 Grafana Alloy（[`grafana/alloy:v1.5.1`](https://hub.docker.com/r/grafana/alloy)）和 alert-relay |
+| 已经部署好的组件 | 二选一：<br>• **A. 自己部署**：Prometheus、Alertmanager、blackbox_exporter、alert-relay，用 Docker、Dokploy、Kubernetes 或其他方式都可以。版本参考：[`prom/prometheus:v2.55.1`](https://hub.docker.com/r/prom/prometheus)、[`prom/alertmanager:v0.27.0`](https://hub.docker.com/r/prom/alertmanager)、[`prom/blackbox-exporter:v0.25.0`](https://hub.docker.com/r/prom/blackbox-exporter)、`ghcr.io/brizenchi/keel-stack-relay:0.8.0`。对接要点见 [对接已部署的组件](notification-hub-run.md)。<br>• **B. Grafana Cloud 免费版**：Prometheus 和 Alertmanager 由 Grafana Cloud 托管，你只需要运行 Grafana Alloy（[`grafana/alloy:v1.5.1`](https://hub.docker.com/r/grafana/alloy)）和 alert-relay |
 | 能拉取 relay 镜像 | `ghcr.io/brizenchi/keel-stack-relay` 是私有镜像。先用 GitHub 用户名和一个有 `read:packages` 权限的 token 执行 `docker login ghcr.io` |
 | Python 3.10 以上，加上 PyYAML | keel-stack CLI 需要 |
 | 公网地址或隧道 | 接真实服务商时需要，用 B 方式演示时也需要：服务商和 Grafana Cloud 要能访问到 alert-relay。可以用 `cloudflared tunnel --url http://localhost:9095` 或 `ngrok http 9095` |
@@ -48,9 +48,9 @@ keel-stack **只接入已经部署好的服务**：它生成配置并检查接�
 
 ```bash
 git clone https://github.com/brizenchi/keel-stack.git
-cd keel-stack && git checkout v0.7.0
+cd keel-stack && git checkout v0.8.0
 ./install.sh                      # 安装到 ~/.local/bin/keel-stack
-keel-stack --version              # keel-stack 0.7.0
+keel-stack --version              # keel-stack 0.8.0
 ```
 
 ---
@@ -63,7 +63,7 @@ keel-stack --version              # keel-stack 0.7.0
 
 ```bash
 mkdir -p ~/hub-demo && cd ~/hub-demo
-cp <keel-stack 仓库>/examples/notification-hub/demo/stack.yml .
+cp <keel-stack 仓库>/examples/notification-hub/demo/stack.yml <keel-stack 仓库>/examples/notification-hub/demo/.env.example .
 cat > .env <<ENV
 ALERT_RELAY_WEBHOOK_TOKEN=$(openssl rand -hex 16)
 ALERT_WEBHOOK_P0_PROD=https://open.feishu.cn/open-apis/bot/v2/hook/你的P0群
@@ -84,7 +84,6 @@ keel-stack build                  # 生成 generated/hub/；本次需要的镜�
    ```yaml
    hub:
      endpoints: { alertmanager: "<Alertmanager 地址>:9093", relay: "<relay 地址>:9095", probe: "<blackbox 地址>:9115" }
-     admin: { prometheus_url: "http://<可访问的地址>:9090", alertmanager_url: "http://...:9093", relay_url: "http://...:9095" }
    ```
 
 2. 按 [对接已部署的组件 §2](notification-hub-run.md#2-每个组件要用哪些生成文件) 把文件交给各组件：
@@ -92,7 +91,7 @@ keel-stack build                  # 生成 generated/hub/；本次需要的镜�
    - Alertmanager 用 `alertmanager/alertmanager.yml`，另外要有 `relay_token` 文件；
    - blackbox 用 `blackbox/blackbox.yml`；
    - alert-relay 用 `relay/config.json`，并设置 `.env` 里的变量。
-3. 执行 `keel-stack build --reload`（Prometheus 要开 `--web.enable-lifecycle`），或者自己重启这几个组件。
+3. 按 `generated/hub/RUNNING.md` 的 "Apply a new build" 一节，用 curl 调用三个组件的 `/-/reload`（Prometheus 要开 `--web.enable-lifecycle`），或者直接重启它们。
 
 **B. Grafana Cloud 免费版。**
 
@@ -106,7 +105,7 @@ keel-stack build                  # 生成 generated/hub/；本次需要的镜�
 
    ```bash
    keel-stack build
-   keel-stack deploy --yes           # 上传规则和 Alertmanager 配置
+   # 按 generated/hub/RUNNING.md 的 "Upload to Grafana Cloud" 一节，用 mimirtool 上传规则和 Alertmanager 配置
    ```
 
 3. 运行 Grafana Alloy（挂载 `alloy/config.alloy`）和 alert-relay。relay 额外设置 `ALERTMANAGER_URL`、`ALERTMANAGER_USERNAME`、`ALERTMANAGER_PASSWORD`，见 [对接已部署的组件 §6](notification-hub-run.md#6-grafana-cloud)。
@@ -114,7 +113,7 @@ keel-stack build                  # 生成 generated/hub/；本次需要的镜�
 **检查接线：**
 
 ```bash
-keel-stack doctor                 # 每级出口 ✅；组件可达；规则已加载；路由已合并；relay 配置是最新的
+# 按 generated/hub/RUNNING.md 的 "Is everything connected?" 一节检查：规则已加载、路由已合并、relay 配置是最新的
 ```
 
 下面的命令假设 relay 地址是 `http://localhost:9095`，换成你的 relay 地址即可。
@@ -163,8 +162,8 @@ curl -H "Authorization: Bearer $T" -H "Sentry-Hook-Resource: issue" -H "Content-
 curl -H "Authorization: Bearer $T" -H "Sentry-Hook-Resource: issue" -H "Content-Type: application/json" \
   -d '{"action":"created","data":{"issue":{"id":"102","title":"Deprecated API used","level":"warning","project":{"slug":"demo-backend"}}}}' \
   http://localhost:9095/ingest/sentry
-keel-stack digest show            # 看缓冲里有什么
-keel-stack digest flush           # 立刻发送 P2 汇总卡片
+curl -H "Authorization: Bearer $T" http://localhost:9095/digest              # 看缓冲里有什么
+curl -XPOST -H "Authorization: Bearer $T" http://localhost:9095/digest/flush  # 立刻发送 P2 汇总卡片
 ```
 
 **心跳。** 演示项目声明了心跳 `demo-nightly-job`，`max_age` 是 3 分钟。启动 3 分钟后如果一直没人上报，P1 群会收到 `HeartbeatMissed`。上报一次心跳就会恢复：
@@ -182,10 +181,13 @@ curl -H "Authorization: Bearer $T" -H "Content-Type: message/rfc822" --data-bina
 
 这封邮件会变成 `SupabaseDiskUsageHigh`（P1），和拉取的磁盘告警用同一个告警名。这时如果磁盘指标正处在 P0，Alertmanager 会用 P0 抑制这条邮件告警，避免重复通知。
 
-**一条命令演练每一级出口：**
+**演练每一级出口：** 用 RUNNING.md 的 "Test alerts" 一节，每个级别向 Alertmanager 发一条测试告警：
 
 ```bash
-keel-stack verify --yes --flush-digest     # 依次发 P0 / P1 / P2 测试告警，确认 relay 都送达了，然后自动恢复
+for sev in P0 P1 P2; do
+  curl -XPOST http://<alertmanager>:9093/api/v2/alerts -H 'Content-Type: application/json' \
+    -d "[{\"labels\":{\"alertname\":\"HubDrill\",\"severity\":\"$sev\",\"signal\":\"drill\",\"project\":\"drill\"},\"annotations\":{\"title\":\"drill $sev\"}}]"
+done
 ```
 
 ### 2.4 结束演示
@@ -210,11 +212,12 @@ mkdir -p mappings && cp <keel-stack 仓库>/examples/notification-hub/mappings/*
 - `hub.public_url`：relay 的公网地址，必须是 https；
 - `hub.routes` 和 `projects`。
 
-用不到的资源直接删掉，不用的渠道（比如 Telegram）也删掉。然后执行：
+用不到的资源直接删掉，不用的渠道（比如 Telegram）也删掉。也可以直接用 `keel-stack init --example team` 生成同样的起步文件。然后执行：
 
 ```bash
-keel-stack build                    # 会生成 generated/hub/.env.example，列出所有要设置的变量
-cp generated/hub/.env.example .env  # 逐项填值，不用的留空
+keel-stack validate                 # 离线格式检查；改了变量就同步更新 .env.example
+cp .env.example .env                # 逐项填值，不用的留空
+keel-stack build
 ```
 
 **把 relay 暴露到公网。** 生产环境可以放在 Dokploy 或其他平台的反向代理后面：把 `https://hub.你的域名` 转发到这台机器的 9095 端口。临时试用可以用隧道：
@@ -224,14 +227,14 @@ cloudflared tunnel --url http://localhost:9095     # 把打印出来的 https �
 ```
 
 **接到已部署的组件。** 按 [对接已部署的组件](notification-hub-run.md) 操作：
-- 在 `hub.endpoints` 和 `hub.admin` 里写好各组件的地址；
+- 在 `hub.endpoints` 里写好各组件之间互相访问的地址；
 - 把 `generated/hub/` 里的文件交给对应组件；
 - 拉取用的密钥（比如 Supabase 的 secret key）做成文件，放在 `hub.secrets_dir` 下，文件名见 `generated/hub/RUNNING.md`；
 - relay 需要 `.env` 里的全部变量。
 
-接好之后，`curl https://hub.你的域名/healthz` 应该返回 `{"status": "ok", ...}`，`keel-stack doctor` 应该全部是 ✅。
+接好之后，`curl https://hub.你的域名/healthz` 应该返回 `{"status": "ok", ...}`，RUNNING.md 最后的检查清单应该全部通过。
 
-**以后每次改了 `stack.yml`：** 执行 `keel-stack build --reload`。它会调用 Prometheus、Alertmanager 和 relay 的 `/-/reload`，需要显式开启：用 `--reload` 参数，或者在 `stack.yml` 里设 `hub.admin.reload: true`。改了 `.env` 的话，要重启 relay。下文写"重新生效"指的就是这一步。
+**以后每次改了 `stack.yml`：** 执行 `keel-stack build`，然后按 RUNNING.md 的 "Apply a new build" 一节用 curl 调用 Prometheus、Alertmanager 和 relay 的 `/-/reload`。改了 `.env` 的话，要重启 relay。下文写"重新生效"指的就是这一步。
 
 ### 3.2 Supabase：指标和通知邮件
 
@@ -297,7 +300,7 @@ Sentry 没有飞书集成，所以新问题经中枢发送：
 
 级别映射：`fatal` → P0，`error` → P1，`warning`、`info`、`debug` → P2。在 Sentry 里点"Resolve"会发出恢复卡片；没人处理时，告警 72 小时后自动结束。
 
-> 旧的 `/webhook/sentry`（v0.4 的 Sentry 直连飞书）在 v0.5.x 期间仍然可用，但会在日志里打弃用提示，下一个小版本移除。新配置请改用 `/ingest/sentry`。
+> 旧的 `/webhook/sentry`（v0.4 的 Sentry 直连飞书）仍然可用，但从 v0.7.0 起只按 Sentry 的 level 定级（fatal → P0，其余 → P1），不经过 Alertmanager，也没有分组和静默。推荐使用 `/ingest/sentry`。
 
 ### 3.4 Stripe：扣款失败、争议
 
@@ -388,22 +391,14 @@ hub:
 
 ```bash
 keel-stack build
-keel-stack deploy           # dry-run：列出要上传的规则组和 Alertmanager 配置
-keel-stack deploy --yes     # 上传规则和 Alertmanager 配置（只同步配置，不启动任何容器）
 ```
 
-`deploy --yes` 会做这几件事：
-
-- 把每个规则组 POST 到 `$GRAFANA_CLOUD_PROM_URL/config/v1/rules/keel-stack-hub`；
-- 把 Alertmanager 配置 POST 到 `$GRAFANA_CLOUD_AM_URL/api/v1/alerts`；
-- relay token 只在上传时写进配置，`generated/hub/` 里的文件始终只有占位符。
-
-**需核实：** 这两个上传接口按 Mimir HTTP API 实现，还没有用真实的 Grafana Cloud stack 验证过。如果上传失败，可以用 mimirtool 手动上传：
+规则和 Alertmanager 配置由你用 mimirtool 上传（`cortextool` 参数相同）。RUNNING.md 的 "Upload to Grafana Cloud" 一节有现成的命令：
 
 ```bash
-mimirtool rules load --address=$GRAFANA_CLOUD_PROM_URL --id=$GRAFANA_CLOUD_PROM_USER --key=$GRAFANA_CLOUD_API_KEY generated/hub/prometheus/rules/hub.rules.yml
-# 先把文件里的 __ALERT_RELAY_WEBHOOK_TOKEN__ 换成真实 token（临时文件，用完删掉），再执行：
-mimirtool alertmanager load --address=$GRAFANA_CLOUD_AM_URL --id=$GRAFANA_CLOUD_AM_USER --key=$GRAFANA_CLOUD_API_KEY /tmp/am.yml
+mimirtool rules load --address=$GRAFANA_CLOUD_PROM_URL --id=$GRAFANA_CLOUD_PROM_USER --key=$GRAFANA_CLOUD_API_KEY --namespace=keel-stack-hub generated/hub/prometheus/rules/hub.rules.yml
+# 先把 alertmanager.yml 复制一份临时文件，把里面的 __ALERT_RELAY_WEBHOOK_TOKEN__ 换成真实 token，用完删掉：
+mimirtool alertmanager load --address=$GRAFANA_CLOUD_AM_URL --id=$GRAFANA_CLOUD_AM_USER --key=$GRAFANA_CLOUD_API_KEY /tmp/alertmanager.yml
 ```
 
 Alloy、exporter 和 relay 要你自己运行，写法见 [怎么运行 §5](notification-hub-run.md#5-grafana-cloud)。
@@ -414,10 +409,11 @@ Alloy、exporter 和 relay 要你自己运行，写法见 [怎么运行 §5](not
 
 | 想做什么 | 命令或做法 |
 |---|---|
-| 看接线状况 | `keel-stack doctor`：每级出口是否可用、每个服务商拉取和推送的状态、组件是否在线。`--offline` 不访问运行中的服务；`--json` 输出机器可读格式；`--fail-on missing` 有问题时退出码为 1，适合放进 CI |
-| 演练每级出口 | `keel-stack verify --yes`，加 `--severity P0` 只测一级，加 `--flush-digest` 让 P2 立刻发送 |
-| 静默 | `keel-stack silence add alertname=SupabaseDiskUsageHigh resource=supabase-main --for 2h --comment "扩容中"`；查看用 `keel-stack silence list`；取消用 `keel-stack silence expire <id>`。也可以在 Alertmanager 界面 `http://localhost:9093` 里操作。注意：Prometheus 和 Alertmanager 只监听本机 127.0.0.1，远程查看请用 SSH 端口转发 |
-| 改阈值 | 在 `resources.<名字>.pull` 里写 `disk: { P1: 0.85, P0: 0.97, for: 10m }`；拨测类的阈值写在 `hub.probe_signals`，比如 `slow: { P2: 3 }`。改完执行 `keel-stack build --reload`（[§3.1](#31-从示例开始)） |
+| 检查格式 | `keel-stack validate`（`--json` 输出机器可读格式，`--strict` 把警告也当错误，适合放进 CI） |
+| 看接线状况 | RUNNING.md 的 "Is everything connected?" 和 "Wiring checklist" 两节：Prometheus `/targets` 和 `/rules`、Alertmanager 的 Status 页、relay `/healthz` 的 `config_sha256` |
+| 演练每级出口 | RUNNING.md 的 "Test alerts" 一节：每个级别 `curl POST <alertmanager>/api/v2/alerts` 一条；P2 再 `curl POST <relay>/digest/flush` |
+| 静默 | `amtool --alertmanager.url=<alertmanager> silence add alertname=SupabaseDiskUsageHigh resource=supabase-main --duration=2h --comment="扩容中"`；查看用 `amtool … silence query`；取消用 `amtool … silence expire <id>`。也可以在你的 Alertmanager 界面里操作 |
+| 改阈值 | 在 `resources.<名字>.pull` 里写 `disk: { P1: 0.85, P0: 0.97, for: 10m }`；拨测类的阈值写在 `hub.probe_signals`，比如 `slow: { P2: 3 }`。改完执行 `keel-stack build`，然后重新生效（[§3.1](#31-从示例开始)） |
 | 关掉某个信号 | `pull: { disk: false }` |
 | 加项目 | 在 `projects` 下加一项（`tier`、`probes`、`heartbeats`、`aliases`），然后重新 build、重新生效。另一种方式是在 `stack.yml` 里写 `health_sources: [../*/ops/health.yml]`，自动发现 keel 生成的 `health.yml`，读取其中的 tier、探测地址和心跳；`projects` 里已有的项目以 `projects` 为准 |
 | 几个项目共用一个资源 | 资源在 `resources` 里只写一次，用 `used_by: [a, b, c]` 列出使用它的项目；卡片上会显示"影响项目" |
@@ -467,8 +463,8 @@ hub:
    - Telegram 返回 403：bot 不在群里。
 
    `curl -s localhost:9095/metrics | grep channel_deliveries` 可以按渠道查看送达和失败的次数。
-5. **P2 一直没收到？** 这是正常的，P2 每天 `digest.at` 才发送。用 `keel-stack digest show` 查看缓冲，用 `keel-stack digest flush` 立刻发送。
-6. **一条命令整体检查：** `keel-stack doctor` 会把上面每一段的结论汇总在一起。
+5. **P2 一直没收到？** 这是正常的，P2 每天 `digest.at` 才发送。用 `curl <relay>/digest` 查看缓冲，用 `curl -XPOST <relay>/digest/flush` 立刻发送（都要带 relay token）。
+6. **整体检查：** 按 RUNNING.md 最后的检查清单逐项确认。
 
 ---
 
@@ -477,8 +473,8 @@ hub:
 **升级：**
 
 ```bash
-cd <keel-stack 仓库> && git fetch && git checkout v0.7.x && ./install.sh
-cd ~/acme-hub && keel-stack build --reload
+cd <keel-stack 仓库> && git fetch && git checkout v0.8.x && ./install.sh
+cd ~/acme-hub && keel-stack build      # 然后按 RUNNING.md 重载
 # relay 镜像升级到 generated/hub/RUNNING.md 里写的版本（在你的部署方式里改镜像标签）；状态在持久卷里，不会丢
 ```
 

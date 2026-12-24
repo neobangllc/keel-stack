@@ -5,3 +5,5 @@ title: Better Stack
 id_field: ""
 native_notifications: [email, slack, telegram, discord, pagerduty, webhook]
 credentials: {}
+checklist:                             # manual steps listed in generated/hub/RUNNING.md ({field} = resource field)
+  - "delivery: native -> configure Better Stack notifications to reach the team (or use the betterstack channel as a P0 escalation exit)."

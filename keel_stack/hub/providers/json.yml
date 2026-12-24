@@ -17,3 +17,5 @@ pull:
   from_resource: true          # url / metrics / auth come from the resource
   scrape_interval: 5m
   signals: {}
+checklist:                             # manual steps listed in generated/hub/RUNNING.md ({field} = resource field)
+  - 'Put the token for {url} in the secret file listed under "Secret files"; check the JSONPath of each metric against a real response.'

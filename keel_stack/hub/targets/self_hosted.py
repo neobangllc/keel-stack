@@ -1,14 +1,11 @@
 """Self-hosted target: your own Prometheus + Alertmanager (or the reference Compose in docs)."""
 from __future__ import annotations
 
-import pathlib
-import sys
 from typing import Any
 
 from ..render import HEADER, Rendered, ScrapeJob
 from .base import Target, dump
 
-RUN_DOC = "docs/notification-hub-run.md"
 
 
 def prometheus_scrape(hub: Any, job: ScrapeJob) -> dict[str, Any]:
@@ -45,13 +42,3 @@ class SelfHostedTarget(Target):
 
     def render(self, hub: Any, common: Rendered) -> dict[str, str]:
         return {"prometheus/prometheus.yml": dump(prometheus_config(hub, common), HEADER)}
-
-    def deploy(self, hub: Any, out_dir: pathlib.Path, yes: bool) -> int:
-        print(
-            "keel-stack no longer starts containers (since v0.6.0). `keel-stack build` wrote the native configs to\n"
-            f"  {out_dir}\n"
-            f"Run Prometheus, Alertmanager, the exporters and alert-relay with them yourself; see {RUN_DOC}\n"
-            "(reference docker-compose, Dokploy, an existing Prometheus/Alertmanager, Kubernetes).",
-            file=sys.stderr,
-        )
-        return 2

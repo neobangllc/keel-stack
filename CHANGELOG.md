@@ -2,6 +2,69 @@
 
 All notable changes to `keel-stack` are documented in this file.
 
+## [0.8.0] - 2026-12-24
+
+**Breaking: the CLI only does format checks and configuration scaffolding.**
+- One `stack.yml` decides severities and notifications. One `.env` holds the connection keys. Everything else is done by people.
+- The CLI never connects to anything: not providers, not Prometheus / Alertmanager / alert-relay.
+
+Commands (only these three):
+- **`keel-stack init [--example minimal|team] [--dir D] [--force]`** writes a commented starter `stack.yml` and a matching `.env.example` (`team` also writes `mappings/`). Existing files are kept unless `--force`. In v0.7.0 `init` only printed a migration hint; it is now the scaffold.
+- **`keel-stack validate [--json] [--strict]`** is an offline format check. It covers:
+  - the schema and removed keys;
+  - health declarations and `health_sources`;
+  - provider modules registered;
+  - `used_by` pointing at declared projects (now an error);
+  - routes complete for their channel, and tier routes defined;
+  - thresholds keyed P0/P1/P2;
+  - mapping files, which must pass their own `examples`;
+  - credentials only as `${VAR}` (plaintext is rejected with a clear message);
+  - `.env.example` next to `stack.yml` listing every referenced variable.
+
+  It exits 1 on errors (`--strict`: also on warnings). It replaces `check`.
+- **`keel-stack build [--check]`** runs `validate` first, then writes `generated/hub/` as before. `RUNNING.md` now also contains the manual equivalents:
+  - reload (`curl -XPOST …/-/reload` for Prometheus, Alertmanager and the relay);
+  - one test alert per severity (`curl POST <alertmanager>/api/v2/alerts`);
+  - silences (`amtool`);
+  - sending the P2 digest now (`curl POST <relay>/digest/flush`);
+  - the Grafana Cloud upload (`mimirtool` / `cortextool`, with the token placeholder);
+  - a wiring checklist per resource and project, from a new `checklist` field in the provider modules;
+  - an "is everything connected?" list.
+
+Removed (each prints one line pointing at the manual equivalent and exits 2):
+- `doctor` (hub report and the `--health` L0–L3 checkup), `verify` (hub drill and provider verification), `silence`, `digest`, `deploy` (including the Grafana Cloud upload), `plan`, `apply`, `setup`, `notify-test`, `check` (renamed `validate`).
+- `sync`, `up`, `down` and `status` (removed in v0.7.0) print the same kind of hint.
+- `build --reload` and `hub.admin`.
+- **Code:**
+  - the provider plugins and clients (`keel_stack/providers/`, `keel_stack/vendors/`, `plan.py`, `doctor.py`, `verify.py`);
+  - the hub's doctor / verify / silence / digest / deploy / reload code and consistency checks;
+  - the deploy-target methods `deploy` and `api` (the interface gains `manual_steps`);
+  - the runtime helpers of `credentials.py` (only `${VAR}` parsing remains).
+- **Docs and tests:**
+  - `docs/startup-quickstart.md` (its flow was `plan` / `apply` / `doctor` / `verify`);
+  - `tests/test_doctor.py`, `test_verify.py`, `test_plan.py`, `test_plan_betterstack.py`, `test_keel_e2e.py`, `tests/mock_vendors.py`.
+
+Kept:
+- **alert-relay at runtime:** ingest, channels, the digest buffer and its HTTP endpoints, `/-/reload`.
+- **The registries and conformance tests:** provider modules, event mappings, channels, deploy targets.
+- The health contract (`health.yml` schema v1).
+
+Changed:
+- `examples/keel-e2e` is now a notification-hub stack. Its services come in as projects through `health_sources`, and a discovered service's `providers.errors.project` becomes a Sentry alias when no other service shares it.
+- Every example ships a `.env.example`.
+- Docs fixed:
+  - the stale Compose / `deploy --yes` header of `examples/notification-hub/stack.yml`;
+  - the `/webhook/sentry` note: it still works, routes by Sentry level only since v0.7.0, and `/ingest/sentry` is recommended;
+  - the leftover "listens on 127.0.0.1" note.
+- The CI job `hub-e2e` follows RUNNING.md with curl (reload, test alerts per severity, digest flush) against test-only components.
+
+Migrating from 0.7.0:
+1. Replace `keel-stack check` with `keel-stack validate`.
+2. Create `.env.example` next to `stack.yml`. Either `keel-stack init --dir <tmp>` and copy it, or list every `${VAR}` yourself; `validate` names the missing ones.
+3. Remove `hub.admin` from `stack.yml`, and declare every project named in `used_by`.
+4. Replace `build --reload`, `doctor`, `verify`, `silence`, `digest` and `deploy` in scripts and CI with the commands in `generated/hub/RUNNING.md`.
+5. Do the provider wiring that `plan` / `apply` used to do (Sentry project, webhook and alert rule; Better Stack monitors and heartbeats) in the provider UIs, following the wiring checklist.
+
 ## [0.7.0] - 2026-12-24
 
 **Breaking: keel-stack only connects services you already run.** It contains no Docker Compose and no deployment of any kind. You deploy Prometheus (or VictoriaMetrics / Mimir), Alertmanager, the exporters and alert-relay however you like, or you use Grafana Cloud. keel-stack generates their configuration, checks that they use it, and keeps wiring hosted providers (`plan` / `apply`).

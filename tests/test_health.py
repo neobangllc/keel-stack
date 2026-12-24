@@ -281,18 +281,9 @@ def test_schema_version_and_keel_origin() -> None:
         (tdir / "stack.yml").write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if not k.startswith(("SENTRY_", "BETTERSTACK_", "ALERT_WEBHOOK", "FEISHU_"))}
         cli = str(REPO_ROOT / "bin" / "keel-stack")
-        doc = subprocess.run([cli, "doctor", "--offline"], cwd=td, env=env, capture_output=True, text=True)
-        docj = subprocess.run([cli, "doctor", "--offline", "--json"], cwd=td, env=env, capture_output=True, text=True)
-        origins = {s["name"]: s["origin"]["kind"] for s in json.loads(docj.stdout or "{}").get("services", [])}
-        check(
-            "doctor shows 来源：keel 生成 (text) and origin (JSON)",
-            "来源：keel 生成（来自 keel.yml，keel 0.9.0，文件 orders.health.yml）" in doc.stdout
-            and "来源：手写 health.yml（hand.health.yml）" in doc.stdout and "来源：stack.yml 内联声明" in doc.stdout
-            and origins == {"orders-api": "generated", "jobs-api": "generated", "hand-api": "file", "inline-api": "inline"},
-            doc.stdout + doc.stderr,
-        )
-        plan = subprocess.run([cli, "plan"], cwd=td, env=env, capture_output=True, text=True)
-        check("plan's checkup summary shows the source", "orders-api [standard · api]" in plan.stdout and "来源：keel 生成" in plan.stdout, plan.stdout + plan.stderr)
+        val = subprocess.run([cli, "validate", "--json"], cwd=td, env=env, capture_output=True, text=True)
+        rep = json.loads(val.stdout or "{}")
+        check("keel-stack validate accepts keel-generated, hand-written and inline declarations", val.returncode == 0 and rep.get("errors") == [], val.stdout + val.stderr)
 
 
 def test_health_sources() -> None:
@@ -361,24 +352,16 @@ def test_health_sources() -> None:
         (ops / "stack.yml").write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if not k.startswith(("SENTRY_", "BETTERSTACK_", "ALERT_WEBHOOK", "FEISHU_"))}
         cli = str(REPO_ROOT / "bin" / "keel-stack")
-        plan = subprocess.run([cli, "plan"], cwd=str(ops), env=env, capture_output=True, text=True)
+        val = subprocess.run([cli, "validate", "--json"], cwd=str(ops), env=env, capture_output=True, text=True)
+        rep = json.loads(val.stdout or "{}")
+        ws = " ".join(rep.get("warnings") or [])
         check(
-            "plan lists the sources: found, not found, version mismatch",
-            plan.returncode == 0
-            and "✓ 已找到   ../repos/*/ops/health.yml：1 个文件，1 个是生成的（orders-api）" in plan.stdout
-            and "❌ 找不到  ../repos/missing/ops/health.yml：" in plan.stdout
-            and "⛔ 版本不匹配  ../repos/jobs/ops/health.yml（来自 ../repos/*/ops/health.yml）：version 2 is newer" in plan.stdout
-            and "按 health schema 1.4 生成" in plan.stdout
-            and "health.yml 来源问题 6" in plan.stdout,
-            plan.stdout + plan.stderr,
+            "validate lists the source problems as warnings (not found, version mismatch) and still passes",
+            val.returncode == 0 and "not_found" in ws and "version_mismatch" in ws and sum("health_sources:" in w for w in rep["warnings"]) == 6,
+            val.stdout[-800:] + val.stderr,
         )
-        gate = subprocess.run([cli, "plan", "--fail-on", "drift", "--json"], cwd=str(ops), env=env, capture_output=True, text=True)
-        pj = json.loads(gate.stdout or "{}")
-        check("plan --fail-on drift exits 1 on source problems; JSON carries sources", gate.returncode == 1 and pj.get("drift") is True and len(pj["sources"]["issues"]) == 6, gate.stdout[-500:] + gate.stderr)
-        doc = subprocess.run([cli, "doctor", "--offline"], cwd=str(ops), env=env, capture_output=True, text=True)
-        check("doctor shows the same source section", "health.yml 来源（stack.yml health_sources）" in doc.stdout and "⛔ 版本不匹配" in doc.stdout, doc.stdout + doc.stderr)
-        chk = subprocess.run([cli, "check", "--config", str(ops / "stack.yml")], cwd=str(ops), env=env, capture_output=True, text=True)
-        check("keel-stack check succeeds and warns about the source problems", chk.returncode == 0 and "health_sources:" in chk.stderr, chk.stdout[-300:] + chk.stderr[-600:])
+        strict = subprocess.run([cli, "validate", "--strict"], cwd=str(ops), env=env, capture_output=True, text=True)
+        check("validate --strict fails on source problems (CI gate)", strict.returncode == 1, strict.stderr[-300:])
 
         clean = {**raw, "health_sources": ["../repos/orders/ops/health.yml", "../extra/web.health.yml"]}
         (ops / "stack.yml").write_text(yaml.safe_dump(clean, sort_keys=False), encoding="utf-8")

@@ -1,8 +1,9 @@
-# yaml-language-server: $schema=../../.keel-stack/schema.json
 # Notification hub for a whole team (docs/notification-hub.md, docs/notification-hub-quickstart.md).
-#   keel-stack build     -> generated/hub/  (Prometheus, Alertmanager, exporters, alert-relay, Compose)
-#   keel-stack deploy --yes
-# Credentials are ${VAR} references only; values live in .env next to this file / the environment.
+# This file decides severities and where notifications go; .env holds the connection keys.
+#   keel-stack validate   # offline format check (also run by build)
+#   keel-stack build      # -> generated/hub/: native configs for YOUR Prometheus, Alertmanager, exporters, alert-relay
+# Everything else (mounting, reloading, test alerts, silences) is done by people: generated/hub/RUNNING.md.
+# Credentials are ${VAR} references only; values live in .env / the environment, never here.
 version: 1
 name: acme
 

@@ -1,3 +1,3 @@
 """keel-stack: connect the services a team already runs (alert notification hub, hosted providers)."""
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"

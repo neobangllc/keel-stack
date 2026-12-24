@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Core checks after v0.7.0 (no self-hosted stack): stack.yml schema and removed keys, removed
-commands, `check`, `notify-test` against a live mock webhook, and alert-relay's base endpoints
-(Alertmanager / Grafana webhooks, metrics, body limits, PagerDuty, token, config reload)."""
+"""Core checks (v0.8.0: the CLI is init / validate / build only): stack.yml schema and removed
+keys, the three commands and the removed ones, and alert-relay's base endpoints (Alertmanager /
+Grafana webhooks, metrics, body limits, PagerDuty, token, config reload)."""
 from __future__ import annotations
 
 import base64
@@ -59,25 +59,78 @@ def section_schema() -> None:
     for key in REMOVED_KEYS:
         errs = validate_against_schema({"version": 1, key: {}})
         check(f"removed key `{key}` is rejected with the migration hint", any("v0.7.0" in e and "CHANGELOG" in e for e in errs), str(errs))
+    with tempfile.TemporaryDirectory() as td:
+        for p in sorted(glob.glob(str(REPO_ROOT / "examples" / "**" / "*stack.yml"), recursive=True)):
+            rel = pathlib.Path(p).relative_to(REPO_ROOT)
+            v = run_cli(["validate", "--config", p], pathlib.Path(td))
+            check(f"keel-stack validate {rel}", v.returncode == 0, v.stderr[-400:])
+            if "hub:" in pathlib.Path(p).read_text():
+                b = run_cli(["build", "--config", p, "--out", str(pathlib.Path(td) / rel.parent.name)], pathlib.Path(td))
+                check(f"keel-stack build {rel}", b.returncode == 0, b.stderr[-400:])
     eff = resolve_config({"version": 1, "name": "x"})
     check("resolve_config keeps the legacy notify routes", eff["notify"]["routes"]["p0_prod"] == "ALERT_WEBHOOK_P0_PROD")
 
 
 def section_cli() -> None:
-    print("\n[2] removed commands, check")
+    print("\n[2] the three commands (init / validate / build) and removed commands")
+    from keel_stack.cli import REMOVED
+
     with tempfile.TemporaryDirectory() as td:
         tdir = pathlib.Path(td)
-        for cmd in ("init", "sync", "up", "down", "status"):
-            p = run_cli([cmd], tdir)
-            check(f"`keel-stack {cmd}` exits 2 with a migration hint", p.returncode == 2 and "v0.7.0" in p.stderr and "keel-stack build" in p.stderr, p.stderr[-300:])
-        (tdir / "stack.yml").write_text("version: 1\nname: t\npresets: [minimal]\n")
-        p = run_cli(["check"], tdir)
-        check("check rejects an old self-hosted stack.yml with the hint", p.returncode == 1 and "removed in keel-stack v0.7.0" in p.stderr, p.stderr)
-        (tdir / "stack.yml").write_text("version: 1\nname: t\nproviders: { notify: feishu }\n")
-        p = run_cli(["check"], tdir)
-        check("check accepts a valid stack.yml", p.returncode == 0 and "OK" in p.stdout, p.stderr)
-        p = run_cli(["check", "--config", str(REPO_ROOT / "examples" / "notification-hub" / "stack.yml")], tdir)
-        check("check validates the hub block too", p.returncode == 0, p.stderr)
+        p = run_cli(["--help"], tdir)
+        check("--help lists exactly init, validate, build", "{init,validate,build}" in p.stdout and "doctor" not in p.stdout, p.stdout)
+        for cmd in sorted(REMOVED):
+            p = run_cli([cmd, "--anything"], tdir)
+            check(f"`keel-stack {cmd}` exits 2 with a one-line hint", p.returncode == 2 and p.stderr.count("\n") == 1 and "keel-stack" in p.stderr, p.stderr)
+        for example in ("minimal", "team"):
+            d = tdir / example
+            p = run_cli(["init", "--example", example, "--dir", str(d)], tdir)
+            check(f"init --example {example} writes stack.yml + .env.example", p.returncode == 0 and (d / "stack.yml").is_file() and (d / ".env.example").is_file(), p.stderr)
+            p = run_cli(["validate", "--config", str(d / "stack.yml")], tdir)
+            check(f"the {example} starter validates", p.returncode == 0 and "OK" in p.stdout, p.stderr)
+            p = run_cli(["build", "--config", str(d / "stack.yml")], tdir)
+            check(f"the {example} starter builds", p.returncode == 0 and (d / "generated/hub/RUNNING.md").is_file(), p.stderr)
+        (tdir / "minimal" / "stack.yml").write_text("# mine\n")
+        p = run_cli(["init", "--dir", str(tdir / "minimal")], tdir)
+        check("init never overwrites without --force", (tdir / "minimal" / "stack.yml").read_text() == "# mine\n" and "kept" in p.stderr)
+        p = run_cli(["init", "--dir", str(tdir / "minimal"), "--force"], tdir)
+        check("init --force overwrites", "# mine" not in (tdir / "minimal" / "stack.yml").read_text())
+        team = (REPO_ROOT / "keel_stack" / "templates" / "team")
+        check("the team template is the shipped example (examples/notification-hub)",
+              (team / "stack.yml").read_text() == (REPO_ROOT / "examples" / "notification-hub" / "stack.yml").read_text()
+              and (team / "mappings" / "acme-billing.webhook.yml").read_text() == (REPO_ROOT / "examples" / "notification-hub" / "mappings" / "acme-billing.webhook.yml").read_text())
+
+        # validate: failures
+        d = tdir / "minimal"
+
+        def bad(mutate, needle: str, label: str) -> None:
+            raw = yaml.safe_load((REPO_ROOT / "keel_stack" / "templates" / "minimal" / "stack.yml").read_text())
+            mutate(raw)
+            (d / "stack.yml").write_text(yaml.safe_dump(raw))
+            p = run_cli(["validate", "--json", "--config", str(d / "stack.yml")], tdir)
+            rep = json.loads(p.stdout or "{}")
+            check(f"validate rejects {label}", p.returncode == 1 and any(needle in e for e in rep.get("errors", [])), json.dumps(rep.get("errors"))[:400])
+
+        bad(lambda r: r["hub"]["routes"]["p1_ops"][0].update(webhook="https://open.feishu.cn/open-apis/bot/v2/hook/x"), "${VAR}", "a plaintext credential")
+        bad(lambda r: r["resources"].update(x={"provider": "nope"}), "no provider module", "an unregistered provider")
+        bad(lambda r: r["resources"]["sentry-main"].update(used_by=["ghost"]), "ghost", "used_by pointing at an undeclared project")
+        bad(lambda r: r["hub"]["tiers"]["P1"].update(route="missing"), "not defined", "a tier route that does not exist")
+        bad(lambda r: r["hub"]["routes"]["p0_prod"][0].update(channel="telegram"), "chat_id_env", "a channel missing its settings")
+        bad(lambda r: r["resources"].update(db={"provider": "supabase", "project_ref": "abcdefghijklmnopqrst", "credentials": {"secret_key": "${DB_KEY}"}, "pull": {"disk": {"P5": 1}}}),
+            "P5", "a threshold not keyed P0/P1/P2")
+        bad(lambda r: r["hub"].update(routes={**r["hub"]["routes"], "extra": [{"channel": "slack", "webhook": "${NOT_LISTED}"}]}), "NOT_LISTED", ".env.example missing a variable")
+        (d / "mappings").mkdir(exist_ok=True)
+        (d / "mappings" / "broken.webhook.yml").write_text(yaml.safe_dump({"provider": "x", "kind": "webhook", "name": "x", "alert": {"alertname": "X", "severity": "P1"},
+                                                                         "examples": [{"name": "e", "body": {"a": 1}, "expect": {"status": "firing", "labels": {"alertname": "Y"}}}]}))
+        bad(lambda r: r["hub"].update(mappings=["mappings/broken.webhook.yml"]), "label alertname", "a mapping file whose examples fail")
+        (d / "stack.yml").write_text("version: 1\nname: t\npresets: [minimal]\n")
+        p = run_cli(["validate", "--config", str(d / "stack.yml")], tdir)
+        check("validate rejects an old self-hosted stack.yml with the hint", p.returncode == 1 and "removed in keel-stack v0.7.0" in p.stderr, p.stderr)
+        (d / ".env.example").unlink()
+        raw = yaml.safe_load((REPO_ROOT / "keel_stack" / "templates" / "minimal" / "stack.yml").read_text())
+        (d / "stack.yml").write_text(yaml.safe_dump(raw))
+        p = run_cli(["build", "--config", str(d / "stack.yml")], tdir)
+        check("build runs validate first (missing .env.example -> exit 1, nothing written)", p.returncode == 1 and ".env.example is missing" in p.stderr, p.stderr)
 
 
 class Mock:
@@ -119,32 +172,6 @@ class Mock:
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
-
-
-def section_notify_test(mock: Mock) -> None:
-    print("\n[3] notify-test against a live mock webhook")
-    secret = "test-feishu-hmac-secret"
-    with tempfile.TemporaryDirectory() as td:
-        tdir = pathlib.Path(td)
-        (tdir / "stack.yml").write_text("version: 1\nname: t\n")
-        mock.mode.update(primary="ok", n=0)
-        p = run_cli(["notify-test", "--route", "p0_prod", "--retry-delay", "0.01"], tdir, {"ALERT_WEBHOOK_P0_PROD": f"{mock.url}/primary", "FEISHU_SIGN_SECRET": secret})
-        check("notify-test Feishu code==0 succeeds", p.returncode == 0 and len(mock.primary) == 1, p.stderr)
-        sent = mock.primary[-1]
-        ts = sent.get("timestamp", "")
-        want = base64.b64encode(hmac.new(f"{ts}\n{secret}".encode(), b"", digestmod=hashlib.sha256).digest()).decode()
-        check("notify-test HMAC-SHA256 signature matches the Feishu spec", sent.get("sign") == want and bool(ts))
-        mock.mode.update(primary="flaky", fail_first_n=1, n=0)
-        p = run_cli(["notify-test", "--route", "p0_prod", "--retry-delay", "0.01"], tdir, {"ALERT_WEBHOOK_P0_PROD": f"{mock.url}/primary"})
-        check("HTTP 200 with code!=0 is retried until it succeeds", p.returncode == 0 and mock.mode["n"] == 2, p.stderr)
-        mock.mode.update(primary="fail", n=0)
-        mock.fallback.clear()
-        p = run_cli(["notify-test", "--route", "p0_prod", "--retry-delay", "0.01"], tdir,
-                    {"ALERT_WEBHOOK_P0_PROD": f"{mock.url}/primary", "ALERT_WEBHOOK_FALLBACK": f"{mock.url}/fallback"})
-        check("persistent failure fails over to ALERT_WEBHOOK_FALLBACK after 3 tries", p.returncode == 0 and mock.mode["n"] == 3 and len(mock.fallback) == 1, p.stderr)
-        check("fallback card carries [FALLBACK]", mock.fallback and mock.fallback[0]["card"]["header"]["title"]["content"].startswith("[FALLBACK]"))
-        p = run_cli(["notify-test", "--dry-run"], tdir)
-        check("notify-test --dry-run sends nothing", p.returncode == 0 and json.loads(p.stdout)["dry_run"] is True)
 
 
 def section_relay(mock: Mock) -> None:
@@ -234,11 +261,23 @@ def section_relay(mock: Mock) -> None:
             os.environ.pop(k, None)
 
 
+def section_offline() -> None:
+    print("\n[0] the CLI never connects to anything")
+    import re as _re
+
+    mods = ["keel_stack/cli.py", "keel_stack/init.py", "keel_stack/validate.py", "keel_stack/config.py", "keel_stack/credentials.py", "keel_stack/health/model.py"]
+    mods += [str(p.relative_to(REPO_ROOT)) for p in (REPO_ROOT / "keel_stack" / "hub").rglob("*.py")]
+    for rel in mods:
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        hits = _re.findall(r"^\s*(?:import|from)\s+(urllib|socket|http\.client|requests|ssl)\b", text, _re.M)
+        check(f"{rel}: no network library imported", not hits, str(hits))
+
+
 def main() -> int:
+    section_offline()
     section_schema()
     section_cli()
     mock = Mock()
-    section_notify_test(mock)
     section_relay(mock)
     print(f"\nCore summary: {PASSED}/{PASSED + FAILED} checks passed, {FAILED} failed.")
     return 1 if FAILED else 0

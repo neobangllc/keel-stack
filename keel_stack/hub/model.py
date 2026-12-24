@@ -84,7 +84,6 @@ class Hub:
     relay_token_env: str = "ALERT_RELAY_WEBHOOK_TOKEN"
     endpoints: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_ENDPOINTS))
     secrets_dir: str = "/run/secrets"
-    admin: dict[str, Any] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -335,11 +334,20 @@ def load_hub(raw: dict[str, Any], base_dir: pathlib.Path) -> Hub:
                     continue
                 probes = [u for u in ((s.get("probes") or {}).get("readiness"), (s.get("probes") or {}).get("liveness")) if u]
                 hbs = [{"name": str(x["name"]), "max_age": str(x["max_age"])} for x in s.get("heartbeats") or [] if x.get("name") and x.get("max_age")]
-                projects.append(Project(name=s["name"], tier=str(s.get("tier") or "standard"), probes=probes[:1], heartbeats=hbs, runbook=str(s.get("runbook") or ""),
-                                        source="health.yml"))
+                errors_cfg = (s.get("providers") or {}).get("errors") or {}
+                aliases = [str(errors_cfg["project"])] if isinstance(errors_cfg, dict) and errors_cfg.get("project") else []
+                projects.append(Project(name=s["name"], tier=str(s.get("tier") or "standard"), probes=probes[:1], heartbeats=hbs, aliases=aliases,
+                                        runbook=str(s.get("runbook") or ""), source="health.yml"))
                 seen.add(s["name"])
         except Exception as exc:  # discovery is a supplement; never block the build
             warnings.append(f"health_sources: project discovery skipped ({exc})")
+    # a Sentry project slug shared by several discovered services (tag_key setups) names none of them
+    slugs = [a for p in projects if p.source == "health.yml" for a in p.aliases]
+    for shared in sorted({s for s in slugs if slugs.count(s) > 1}):
+        for p in projects:
+            if p.source == "health.yml" and shared in p.aliases:
+                p.aliases.remove(shared)
+        warnings.append(f"health_sources: Sentry project {shared!r} is shared by several services; add it to projects.<name>.aliases to choose one")
     hb_names = [hb["name"] for p in projects for hb in p.heartbeats]
     for dup in sorted({n for n in hb_names if hb_names.count(n) > 1}):
         errors.append(f"heartbeat name {dup!r} is used twice")
@@ -395,7 +403,7 @@ def load_hub(raw: dict[str, Any], base_dir: pathlib.Path) -> Hub:
                                   pull=want_pull, push=push, delivery=delivery, used_by=[str(u) for u in r.get("used_by") or []], demo=demo_r))
         for u in r.get("used_by") or []:
             if str(u) not in seen:
-                warnings.append(f"{where}.used_by: project {u!r} is not declared in projects")
+                errors.append(f"{where}.used_by: project {u!r} is not declared in projects")
 
     # mappings: built-in ones used by resources (with credential renames), then team files
     mappings: list[dict[str, Any]] = []
@@ -462,7 +470,6 @@ def load_hub(raw: dict[str, Any], base_dir: pathlib.Path) -> Hub:
         warnings=warnings,
         endpoints=endpoints,
         secrets_dir=str(h.get("secrets_dir") or "/run/secrets").rstrip("/"),
-        admin=dict(h.get("admin") or {}),
     )
     if target in TARGETS:
         errors.extend(TARGETS[target].config_errors(hub))

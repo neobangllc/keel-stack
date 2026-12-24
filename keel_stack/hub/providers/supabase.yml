@@ -35,3 +35,7 @@ demo_samples:                          # exposition text served by the demo sour
   P0: |
     node_filesystem_size_bytes{mountpoint="/data"} 100000000000
     node_filesystem_avail_bytes{mountpoint="/data"} 3000000000
+checklist:                             # manual steps listed in generated/hub/RUNNING.md ({field} = resource field)
+  - 'Copy the project secret key (Project Settings -> API Keys, sb_secret_...) into the secret file listed under "Secret files"; Prometheus reads it.'
+  - "Check the scrape: curl -u service_role:$KEY https://{project_ref}.supabase.co/customer/v1/privileged/metrics | grep node_filesystem_size"
+  - "Forward Supabase notification emails (account mailbox rule) to the email ingest (Cloudflare Email Worker / any email-to-webhook / IMAP)."

@@ -21,5 +21,5 @@ def build_files(raw: dict[str, Any], base_dir: pathlib.Path) -> tuple[Hub, dict[
     common = render_common(hub, relay_url, http_config, target.ingest_alertmanager_url(hub))
     files = dict(common.files)
     files.update(target.render(hub, common))
-    files["RUNNING.md"] = render_running_notes(hub, common, target.components(hub))
+    files["RUNNING.md"] = render_running_notes(hub, common, target.components(hub), target.manual_steps(hub))
     return hub, files
