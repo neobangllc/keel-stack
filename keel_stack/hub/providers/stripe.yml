@@ -1,0 +1,9 @@
+# Event source provider: Stripe (push only). Events -> /ingest/stripe (mapping stripe.webhook).
+provider: stripe
+title: Stripe
+id_field: ""
+native_notifications: [email]
+credentials:
+  webhook_secret: { required_for: verify, env_name: STRIPE_WEBHOOK_SECRET, help: "Endpoint signing secret (whsec_...)" }
+push:
+  webhook: stripe.webhook

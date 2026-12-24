@@ -12,9 +12,9 @@ images pinned in generated Compose:
   otelcol-contrib validate       otel/otel-collector.yaml
 
 Matrix: every provider combo in tests/test_suite.py, every examples/*.stack.yml,
-and the root stack.yml. Also the hand-written sample output in
-examples/notification-hub/rendered/ (design draft, docs/notification-hub.md):
-promtool check config / rules, promtool test rules, amtool, blackbox_exporter.
+and the root stack.yml. Also the notification hub (`keel-stack build`) for examples/notification-hub (both
+deploy targets): promtool check config / rules, amtool, blackbox_exporter, and a
+generated promtool unit test per provider module that checks its P0/P1/P2 thresholds.
 
 Tools are looked up via $PROMTOOL / $AMTOOL / $BLACKBOX_EXPORTER / $OTELCOL or
 on PATH (install pinned copies with tests/install_upstream_tools.sh). A missing
@@ -36,6 +36,8 @@ from typing import Any
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "tests"))
+
+import yaml  # noqa: E402
 
 from keel_stack.config import load_raw_yaml, resolve_config  # noqa: E402
 from keel_stack.renderers import render_all, sync_to_disk  # noqa: E402
@@ -94,6 +96,93 @@ def matrix() -> list[tuple[str, dict[str, Any], pathlib.Path]]:
     return out
 
 
+def _series(line: str, extra: dict[str, str]) -> tuple[str, str]:
+    m = re.match(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s+(\S+)$", line.strip())
+    if not m:
+        raise ValueError(f"bad sample line {line!r}")
+    name, labels, value = m.group(1), (m.group(2) or "{}")[1:-1], m.group(3)
+    parts = [p for p in labels.split(",") if p.strip()] + [f'{k}="{v}"' for k, v in extra.items()]
+    return f"{name}{{{', '.join(parts)}}}", value
+
+
+def module_threshold_tests(td: pathlib.Path) -> list[pathlib.Path]:
+    """One promtool unit-test file per provider module with samples: each level's sample must
+    fire every signal that defines that level, and the normal sample must fire nothing."""
+    from keel_stack.hub.model import load_modules
+    from keel_stack.hub.render import _level_rules
+
+    out: list[pathlib.Path] = []
+    for name, mod in sorted(load_modules().items()):
+        pull = mod.get("pull") or {}
+        samples = mod.get("test_samples") or mod.get("demo_samples") or {}
+        signals = pull.get("signals") or {}
+        if not samples or not signals:
+            continue
+        if pull.get("kind") == "blackbox":
+            sel, extra = 'job="hub/probes"', {"job": "hub/probes"}
+        else:
+            sel, extra = 'resource="r"', {"resource": "r", "provider": name}
+        rules = []
+        for sname, sig in signals.items():
+            rules += _level_rules(str(sig["alertname"]), str(sig["expr"]) % {"sel": sel}, sig, {}, {"summary": "s"})
+        (td / f"{name}.rules.yml").write_text(yaml.safe_dump({"groups": [{"name": name, "rules": rules}]}, sort_keys=False))
+        tests = []
+        for level, text in samples.items():
+            series = [_series(l, extra) for l in str(text).splitlines() if l.strip()]
+            exprs = []
+            for sig in signals.values():
+                if level == "normal":
+                    exprs.append({"expr": f'count(ALERTS{{alertname="{sig["alertname"]}",alertstate="firing"}})', "eval_time": "30m", "exp_samples": []})
+                elif level in (sig.get("levels") or {}):
+                    exprs.append({"expr": f'count(ALERTS{{alertname="{sig["alertname"]}",severity="{level}",alertstate="firing"}})', "eval_time": "30m",
+                                  "exp_samples": [{"labels": "{}", "value": 1}]})
+            tests.append({"interval": "1m", "input_series": [{"series": s, "values": f"{v}+0x40"} for s, v in series], "promql_expr_test": exprs})
+        f = td / f"{name}.test.yml"
+        f.write_text(yaml.safe_dump({"rule_files": [f"{name}.rules.yml"], "evaluation_interval": "1m", "tests": tests}, sort_keys=False))
+        out.append(f)
+    return out
+
+
+def hub_validate(tools: dict[str, str], image_tags: dict[str, set[str]]) -> None:
+    from keel_stack.hub.build import build_files
+
+    examples = [
+        ("notification-hub/demo", REPO_ROOT / "examples" / "notification-hub" / "demo" / "stack.yml", None),
+        ("notification-hub", REPO_ROOT / "examples" / "notification-hub" / "stack.yml", None),
+        ("notification-hub@grafana-cloud", REPO_ROOT / "examples" / "notification-hub" / "stack.yml", "grafana-cloud"),
+    ]
+    for label, path, target in examples:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if target:
+            raw["hub"]["target"] = target
+        hub, files = build_files(raw, path.parent)
+        check(f"[hub {label}] keel-stack build", not hub.errors, "; ".join(hub.errors))
+        if hub.errors:
+            continue
+        for repo, tag in re.findall(r"image:\s*['\"]?([^\s:'\"]+):([^\s'\"]+)", files["docker-compose.yml"]):
+            image_tags.setdefault(repo, set()).add(tag)
+        with tempfile.TemporaryDirectory(prefix="keel-hub-upstream-") as td:
+            out = pathlib.Path(td)
+            sync_to_disk(files, out, check_only=False)
+            if "promtool" in tools:
+                if (out / "prometheus/prometheus.yml").is_file():
+                    ok, msg = run([tools["promtool"], "check", "config", "--syntax-only", str(out / "prometheus/prometheus.yml")])
+                    check(f"[hub {label}] promtool check config", ok, msg)
+                ok, msg = run([tools["promtool"], "check", "rules", str(out / "prometheus/rules/hub.rules.yml")])
+                check(f"[hub {label}] promtool check rules", ok, msg)
+            if "amtool" in tools:
+                ok, msg = run([tools["amtool"], "check-config", str(out / "alertmanager/alertmanager.yml")])
+                check(f"[hub {label}] amtool check-config", ok, msg)
+            if "blackbox" in tools and (out / "blackbox/blackbox.yml").is_file():
+                ok, msg = run([tools["blackbox"], "--config.check", f"--config.file={out / 'blackbox/blackbox.yml'}"])
+                check(f"[hub {label}] blackbox_exporter --config.check", ok, msg)
+    if "promtool" in tools:
+        with tempfile.TemporaryDirectory(prefix="keel-hub-thresholds-") as td:
+            for f in module_threshold_tests(pathlib.Path(td)):
+                proc = subprocess.run([tools["promtool"], "test", "rules", f.name], capture_output=True, text=True, cwd=td)
+                check(f"[hub module {f.stem.split('.')[0]}] promtool test: P0/P1/P2 thresholds fire as declared", proc.returncode == 0, (proc.stdout + proc.stderr).strip())
+
+
 def main() -> int:
     global SKIPPED
     require = os.environ.get("KEEL_STACK_REQUIRE_UPSTREAM", "") == "1"
@@ -150,28 +239,9 @@ def main() -> int:
                 ok, out = run([tools["otelcol"], "validate", f"--config={oc}"], env)
                 check(f"[{label}] otelcol-contrib validate", ok, out)
 
-    # Static design sample: examples/notification-hub/rendered (not produced by the renderer).
-    hub = REPO_ROOT / "examples" / "notification-hub" / "rendered"
-    if hub.is_dir():
-        label = "examples/notification-hub"
-        if "promtool" in tools:
-            ok, out = run([tools["promtool"], "check", "config", "--syntax-only", str(hub / "prometheus" / "prometheus.yml")])
-            check(f"[{label}] promtool check config", ok, out)
-            for rules in sorted((hub / "prometheus" / "rules").glob("*.rules.yml")):
-                ok, out = run([tools["promtool"], "check", "rules", str(rules)])
-                check(f"[{label}] promtool check rules {rules.name}", ok, out)
-            for tests in sorted((hub / "prometheus" / "rules").glob("*.test.yml")):
-                proc = subprocess.run([tools["promtool"], "test", "rules", tests.name], capture_output=True, text=True, cwd=tests.parent)
-                check(f"[{label}] promtool test rules {tests.name}", proc.returncode == 0, (proc.stdout + proc.stderr).strip())
-        if "amtool" in tools:
-            ok, out = run([tools["amtool"], "check-config", str(hub / "alertmanager" / "alertmanager.yml")])
-            check(f"[{label}] amtool check-config", ok, out)
-        if "blackbox" in tools:
-            ok, out = run([tools["blackbox"], "--config.check", f"--config.file={hub / 'blackbox' / 'blackbox.yml'}"])
-            check(f"[{label}] blackbox_exporter --config.check", ok, out)
-        compose = (hub / "docker-compose.yml").read_text(encoding="utf-8")
-        for repo, tag in re.findall(r"image:\s*['\"]?([^\s:'\"]+):([^\s'\"]+)", compose):
-            image_tags.setdefault(repo, set()).add(tag)
+    # Notification hub: build the examples (both deploy targets) and validate the output,
+    # then check every provider module's thresholds with promtool unit tests.
+    hub_validate(tools, image_tags)
 
     for key, version in versions.items():
         _, binary, repo = TOOLS[key]

@@ -1,0 +1,19 @@
+# Metric source provider: any JSON API via json_exporter. The resource declares url, auth,
+# metrics (JSONPath) and its own alerts; nothing provider-specific lives in code.
+#   resources:
+#     my-api:
+#       provider: json
+#       url: https://api.example.com/usage
+#       credentials: { token: ${EXAMPLE_TOKEN} }      # Bearer; or basic: { username: user, password: token }
+#       metrics: [{ name: example_used_ratio, path: "{ .used_ratio }" }]
+#       alerts: [{ alert: ExampleQuotaHigh, expr: "example_used_ratio > 0.9", severity: P1, for: 10m, summary: "..." }]
+provider: json
+title: Generic JSON API
+id_field: ""
+native_notifications: []
+credentials: {}
+pull:
+  kind: json_exporter
+  from_resource: true          # url / metrics / auth come from the resource
+  scrape_interval: 5m
+  signals: {}

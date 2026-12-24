@@ -13,6 +13,8 @@ Notification hub endpoints (docs/notification-hub.md):
   GET|POST /heartbeat/<name> scheduled job check-in (exported as keel_heartbeat_last_seen_timestamp_seconds)
   POST /webhook/watchdog     always-firing Watchdog alert -> outbound dead-man's-switch ping
   POST /digest/flush         send the P2 digest now; GET /digest shows what is buffered
+  GET|PUT /demo/metrics/<n>  demo metric source (only with "demo": true)
+  IMAP polling (ingest.imap) feeds the same path as /ingest/email
 Routes may fan out to several channels (feishu, slack, telegram, discord, webhook).
 """
 from __future__ import annotations
@@ -20,7 +22,9 @@ from __future__ import annotations
 import collections
 import datetime
 import hmac
+import base64
 import http.server
+import imaplib
 import json
 import os
 import pathlib
@@ -291,6 +295,8 @@ def process_webhook(cfg: dict[str, Any], source: str, payload: dict[str, Any]) -
             lines.append(" | ".join(parts))
         elif service:
             lines.append(f"**Service**: `{service}`")
+        if first_ann.get("used_by") and first_ann.get("used_by") != "-":
+            lines.append(f"**影响项目**: {first_ann['used_by']}")
         for idx, item in enumerate(group_alerts[:5], start=1):
             ann = item.get("annotations") or {}
             lbl = item.get("labels") or {}
@@ -623,6 +629,68 @@ def record_watchdog(cfg: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "pinged": False, "detail": f"deadman ping failed: {exc}"}
 
 
+def alertmanager_auth_headers() -> dict[str, str]:
+    """Basic auth for a hosted Alertmanager (Grafana Cloud); none for the bundled one."""
+    user, password = os.environ.get("ALERTMANAGER_USERNAME", ""), os.environ.get("ALERTMANAGER_PASSWORD", "")
+    if not user and not password:
+        return {}
+    return {"Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")}
+
+
+# IMAP email source: polls a mailbox and feeds the same ingest path as POST /ingest/email.
+IMAP_FACTORY: Any = imaplib.IMAP4_SSL
+
+
+def poll_imap_once(cfg: dict[str, Any]) -> list[tuple[int, dict[str, Any]]]:
+    icfg = (cfg.get("ingest") or {}).get("imap") or {}
+    host = _env(icfg.get("host_env") or "IMAP_HOST")
+    user = _env(icfg.get("user_env") or "IMAP_USER")
+    password = _env(icfg.get("password_env") or "IMAP_PASSWORD")
+    if not (host and user and password):
+        return []
+    results: list[tuple[int, dict[str, Any]]] = []
+    conn = IMAP_FACTORY(host, int(icfg.get("port") or 993))
+    try:
+        conn.login(user, password)
+        conn.select(str(icfg.get("folder") or "INBOX"))
+        typ, data = conn.search(None, "UNSEEN")
+        for num in (data[0].split() if typ == "OK" and data and data[0] else []):
+            typ, msg_data = conn.fetch(num, "(RFC822)")  # fetching marks the message \Seen
+            raw = next((part[1] for part in msg_data or [] if isinstance(part, tuple)), b"")
+            if not raw:
+                continue
+            doc = ingest.parse_raw_email(raw)
+            results.append(process_ingest(cfg, "email", "email", raw, doc, {}))
+    finally:
+        try:
+            conn.logout()
+        except Exception:
+            pass
+    return results
+
+
+def start_imap_thread(cfg: dict[str, Any], stop_event: threading.Event) -> None:
+    icfg = (cfg.get("ingest") or {}).get("imap") or {}
+    if not icfg.get("enabled"):
+        return
+    interval = max(30, int(icfg.get("interval_seconds") or 60))
+
+    def loop() -> None:
+        while not stop_event.is_set():
+            try:
+                poll_imap_once(cfg)
+            except Exception as exc:
+                sys.stderr.write(f"[alert-relay] IMAP poll failed: {exc}\n")
+            stop_event.wait(interval)
+
+    threading.Thread(target=loop, name="imap-poll", daemon=True).start()
+
+
+# Demo metric sources (hub.demo / resources.*.demo): Prometheus scrapes GET /demo/metrics/<name>;
+# PUT the exposition text you want it to see. Only enabled when cfg["demo"] is true.
+DEMO_METRICS: dict[str, str] = {}
+
+
 def _count_ingest(mapping: str, result: str) -> None:
     with METRICS_LOCK:
         INGEST_COUNTS[(mapping, result)] = INGEST_COUNTS.get((mapping, result), 0) + 1
@@ -654,7 +722,7 @@ def process_ingest(cfg: dict[str, Any], kind: str, name: str, raw: bytes, payloa
     req = urllib.request.Request(
         f"{am}/api/v2/alerts",
         data=json.dumps([alert]).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": "keel-stack-ingest/1"},
+        headers={"Content-Type": "application/json", "User-Agent": "keel-stack-ingest/1", **alertmanager_auth_headers()},
         method="POST",
     )
     try:
@@ -794,6 +862,16 @@ def make_handler(cfg: dict[str, Any]) -> type[http.server.BaseHTTPRequestHandler
                 self._heartbeat(path)
                 return
 
+            if path.startswith("/demo/metrics/") and cfg.get("demo"):
+                text = DEMO_METRICS.get(path[len("/demo/metrics/"):].strip("/"), "")
+                raw_out = text.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; version=0.0.4")
+                self.send_header("Content-Length", str(len(raw_out)))
+                self.end_headers()
+                self.wfile.write(raw_out)
+                return
+
             if path == "/digest":
                 if not authorized(self):
                     self._send_json(401, {"error": "unauthorized"})
@@ -827,12 +905,15 @@ def make_handler(cfg: dict[str, Any]) -> type[http.server.BaseHTTPRequestHandler
             else:
                 self._send_json(404, {"error": f"unknown heartbeat {name!r}; declare it in stack.yml projects.*.heartbeats"})
 
+        def do_PUT(self) -> None:
+            self.do_POST()
+
         def do_POST(self) -> None:
             path = urllib.parse.urlsplit(self.path).path
             if path.startswith("/heartbeat/"):
                 self._heartbeat(path)
                 return
-            hub_paths = path.startswith("/ingest/") or path in ("/webhook/watchdog", "/digest/flush")
+            hub_paths = path.startswith("/ingest/") or path in ("/webhook/watchdog", "/digest/flush") or (path.startswith("/demo/metrics/") and cfg.get("demo"))
             if path not in ("/webhook/alertmanager", "/webhook/grafana", "/webhook/sentry") and not hub_paths:
                 self._send_json(404, {"error": "not found"})
                 return
@@ -854,6 +935,16 @@ def make_handler(cfg: dict[str, Any]) -> type[http.server.BaseHTTPRequestHandler
                 self._send_json(413, {"error": f"payload exceeds {MAX_BODY_BYTES} bytes"})
                 return
             raw = self.rfile.read(length) if length > 0 else b"{}"
+            ctype = str(self.headers.get("Content-Type", "")).split(";")[0].strip().lower()
+            if path.startswith("/demo/metrics/"):
+                DEMO_METRICS[path[len("/demo/metrics/"):].strip("/")] = raw.decode("utf-8", errors="replace")
+                self._send_json(200, {"ok": True})
+                return
+            if path == "/ingest/email" and ctype in ("message/rfc822", "text/plain"):
+                doc = ingest.parse_raw_email(raw)
+                code, out = process_ingest(cfg, "email", "email", raw, doc, {k: v for k, v in self.headers.items()})
+                self._send_json(code, out)
+                return
             try:
                 payload = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -864,6 +955,8 @@ def make_handler(cfg: dict[str, Any]) -> type[http.server.BaseHTTPRequestHandler
             if path.startswith("/ingest/"):
                 name = path[len("/ingest/"):].strip("/")
                 kind = "email" if name == "email" else "webhook"
+                if kind == "email":
+                    body = ingest.normalize_email_body(body)
                 code, out = process_ingest(cfg, kind, name, raw, body, {k: v for k, v in self.headers.items()})
                 self._send_json(code, out)
                 return
@@ -885,6 +978,7 @@ def main() -> int:
     DIGEST.load(str(cfg.get("state_file") or os.environ.get("ALERT_RELAY_STATE_FILE", "")))
     start_deadman_thread(cfg, stop_event)
     start_digest_thread(cfg, stop_event)
+    start_imap_thread(cfg, stop_event)
 
     server = http.server.ThreadingHTTPServer((host, port), make_handler(cfg))
 

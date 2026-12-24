@@ -1,0 +1,9 @@
+# Event source provider: Sentry (push only). Issue webhooks -> /ingest/sentry (mapping sentry.webhook).
+provider: sentry
+title: Sentry
+id_field: ""
+native_notifications: [email, slack, discord, pagerduty, webhook]   # no Feishu: Feishu teams go through the hub
+credentials:
+  client_secret: { required_for: verify, env_name: SENTRY_CLIENT_SECRET, help: "Internal integration client secret (signature check)" }
+push:
+  webhook: sentry.webhook

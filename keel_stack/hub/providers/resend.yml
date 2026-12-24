@@ -1,0 +1,51 @@
+# Metric source provider: Resend sending quota via json_exporter (GET https://api.resend.com/usage, Bearer).
+# daily.limit is null on paid plans (only the free tier has a daily cap); that metric is then absent.
+provider: resend
+title: Resend
+id_field: ""
+native_notifications: [email]
+credentials:
+  api_key: { required_for: pull, help: "Resend API key (any key can read /usage)" }
+pull:
+  kind: json_exporter
+  bearer: api_key
+  scrape_interval: 5m
+  targets:
+    - module: usage
+      url: "https://api.resend.com/usage"
+      metrics:
+        - { name: resend_emails_monthly_used, path: "{ .emails.monthly.used }", help: "Emails used this calendar month" }
+        - { name: resend_emails_monthly_limit, path: "{ .emails.monthly.limit }", help: "Monthly email quota" }
+        - { name: resend_emails_daily_used, path: "{ .emails.daily.used }", help: "Emails used today (UTC)" }
+        - { name: resend_emails_daily_limit, path: "{ .emails.daily.limit }", help: "Daily email quota (free plan only)" }
+  signals:
+    monthly_quota:
+      alertname: ResendQuotaHigh
+      expr: 'max by (resource, provider) (resend_emails_monthly_used{%(sel)s}) / max by (resource, provider) (resend_emails_monthly_limit{%(sel)s})'
+      direction: above
+      levels: { P1: 0.80, P0: 0.95 }
+      for: { P1: 15m, P0: 5m }
+      summary: "Resend {{ $labels.resource }} monthly quota {{ $value | humanizePercentage }} used"
+    daily_quota:
+      alertname: ResendDailyQuotaHigh
+      expr: 'max by (resource, provider) (resend_emails_daily_used{%(sel)s}) / max by (resource, provider) (resend_emails_daily_limit{%(sel)s})'
+      direction: above
+      levels: { P1: 0.80, P0: 0.95 }
+      for: { P1: 5m, P0: 1m }
+      summary: "Resend {{ $labels.resource }} daily quota {{ $value | humanizePercentage }} used"
+demo_samples:
+  normal: |
+    resend_emails_monthly_used 100
+    resend_emails_monthly_limit 3000
+    resend_emails_daily_used 10
+    resend_emails_daily_limit 100
+  P1: |
+    resend_emails_monthly_used 2500
+    resend_emails_monthly_limit 3000
+    resend_emails_daily_used 85
+    resend_emails_daily_limit 100
+  P0: |
+    resend_emails_monthly_used 2950
+    resend_emails_monthly_limit 3000
+    resend_emails_daily_used 99
+    resend_emails_daily_limit 100

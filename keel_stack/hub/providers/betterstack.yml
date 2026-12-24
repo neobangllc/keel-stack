@@ -1,0 +1,7 @@
+# Better Stack Uptime: its own notifications (email, Slack, ...) can be used natively
+# (delivery: native), and the `betterstack` channel is the hub's P0 escalation exit.
+provider: betterstack
+title: Better Stack
+id_field: ""
+native_notifications: [email, slack, telegram, discord, pagerduty, webhook]
+credentials: {}

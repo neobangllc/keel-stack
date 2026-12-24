@@ -147,7 +147,7 @@ relay 已经认识 `P0` / `P1` / `P2`，并把 `critical`、`warning` 等写法�
 
 ### 5.2 服务商模块文件
 
-keel-stack 为每个服务商提供一个模块文件（示例：[`examples/notification-hub/providers/supabase.yml`](../examples/notification-hub/providers/supabase.yml)），里面写：
+keel-stack 为每个服务商提供一个模块文件（示例：[`keel_stack/hub/providers/supabase.yml`](../keel_stack/hub/providers/supabase.yml)），里面写：
 
 - `pull`：怎么采集（直接 scrape、json_exporter module 或 blackbox）、要哪些凭据、默认的记录规则（recording rule）和阈值；
 - `push`：这个服务商对应的映射文件；
@@ -181,9 +181,9 @@ keel-stack 为每个服务商提供一个模块文件（示例：[`examples/noti
 
 每个服务商、每种输入一个 YAML 文件。示例：
 
-- [`mappings/supabase.email.yml`](../examples/notification-hub/mappings/supabase.email.yml)
-- [`mappings/sentry.webhook.yml`](../examples/notification-hub/mappings/sentry.webhook.yml)
-- [`mappings/stripe.webhook.yml`](../examples/notification-hub/mappings/stripe.webhook.yml)
+- [`mappings/supabase.email.yml`](../keel_stack/hub/mappings/supabase.email.yml)
+- [`mappings/sentry.webhook.yml`](../keel_stack/hub/mappings/sentry.webhook.yml)
+- [`mappings/stripe.webhook.yml`](../keel_stack/hub/mappings/stripe.webhook.yml)
 
 | 字段 | 含义 |
 |---|---|
@@ -225,7 +225,7 @@ keel-stack 为每个服务商提供一个模块文件（示例：[`examples/noti
 
 ### 7.1 Alertmanager 路由
 
-完整示例：[`rendered/alertmanager/alertmanager.yml`](../examples/notification-hub/rendered/alertmanager/alertmanager.yml)（已用 `amtool check-config` 校验）。
+由 `keel-stack build` 生成到 `generated/hub/alertmanager/alertmanager.yml`（CI 用 `amtool check-config` 校验）。
 
 - **按 `severity` 分三条路由**，每条的 `group_wait`、`group_interval`、`repeat_interval` 不同（见 [§4.1](#41-三个级别)）。三条路由的 receiver 都指向 relay，relay 再按级别选渠道。
 - **`group_by: [alertname, resource, project]`**：同一个资源的同一个问题合成一条消息。
@@ -304,7 +304,7 @@ Alertmanager 没有"确认"（acknowledge）的概念，所以"未确认就升�
 | 指标 | node_exporter 风格的 `node_filesystem_size_bytes`、`node_filesystem_avail_bytes`（Datadog 集成映射为 `supabase.node.filesystem.*`） | **需核实**：数据库所在卷的 `mountpoint` 标签（示例假设是 `/data`）；用 `curl -u service_role:$KEY <接口>` 实际看一次 |
 | 凭据风险 | secret key 拥有项目 API 的完整权限，不是只读 | **需核实**是否有只读的指标凭据；列为开放问题 |
 
-规则（[`rendered/prometheus/rules/hub.rules.yml`](../examples/notification-hub/rendered/prometheus/rules/hub.rules.yml)）：
+规则（`keel-stack build` 生成到 `generated/hub/prometheus/rules/hub.rules.yml`）：
 
 ```yaml
 - record: supabase:disk_used:ratio
@@ -396,7 +396,7 @@ projects:
 | 成本和限制 | 一台小机器（示例的内存上限合计约 1 GB） | 免费额度（指标序列数、保留时间，以官网为准） |
 | 看板 | 以后可以加 Grafana，读同一份指标 | 自带 Grafana |
 
-两种部署的 `stack.yml` 只差 `hub.deploy` 一行。示例：[`rendered/docker-compose.yml`](../examples/notification-hub/rendered/docker-compose.yml)、[`rendered/alloy/config.alloy`](../examples/notification-hub/rendered/alloy/config.alloy)。
+两种部署的 `stack.yml` 只差 `hub.deploy` 一行。生成结果：`generated/hub/docker-compose.yml`、`generated/hub/alloy/config.alloy`。
 
 ## 11. keel-stack 的交付物：配置生成
 

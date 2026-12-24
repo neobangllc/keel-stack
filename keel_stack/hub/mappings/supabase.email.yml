@@ -24,7 +24,7 @@ alert:
     resource:                                       # 20-char project ref -> resource name in stack.yml
       from: [subject, text]
       regex: '\b(?P<value>[a-z]{20})\b'
-      lookup: resources.by_project_ref
+      lookup: resources.by_id
       default: supabase
   annotations:
     title: { from: subject, max_chars: 200 }
@@ -39,7 +39,7 @@ examples:
       subject: "Your project abcdefghijklmnopqrst is running out of disk space"
       text: "Disk usage of project abcdefghijklmnopqrst reached 85%."
       received_at: "2026-12-24T08:00:00Z"
-    lookups: { resources.by_project_ref: { abcdefghijklmnopqrst: supabase-main } }
+    lookups: { resources.by_id: { abcdefghijklmnopqrst: supabase-main } }
     expect: { status: firing, labels: { alertname: SupabaseDiskUsageHigh, severity: P1, provider: supabase, resource: supabase-main } }
   - name: read-only is P0
     email: { from: noreply@supabase.io, subject: "Project abcdefghijklmnopqrst is now read-only", text: "" }
@@ -49,5 +49,5 @@ examples:
     expect: { matched: false }
   - name: back-to-normal email resolves
     email: { from: noreply@supabase.com, subject: "Disk usage of project abcdefghijklmnopqrst is back to normal", text: "" }
-    lookups: { resources.by_project_ref: { abcdefghijklmnopqrst: supabase-main } }
+    lookups: { resources.by_id: { abcdefghijklmnopqrst: supabase-main } }
     expect: { status: resolved, labels: { alertname: SupabaseDiskUsageHigh, resource: supabase-main } }

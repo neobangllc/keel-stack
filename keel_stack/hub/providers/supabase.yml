@@ -1,0 +1,37 @@
+# Metric source provider: Supabase. Pull = scrape Supabase's own Prometheus endpoint (no exporter).
+# Push = notification emails (mapping supabase.email). Contract: docs/notification-hub.md §18.
+provider: supabase
+title: Supabase
+id_field: project_ref                 # resources.<name>.project_ref -> lookup table resources.by_id
+native_notifications: [email]         # no Feishu / Slack webhook for platform alerts
+credentials:
+  secret_key: { required_for: pull, help: "Project secret key (sb_secret_...). Full API access: keep it only in the hub's environment." }
+pull:
+  kind: prometheus
+  scheme: https
+  address: "{project_ref}.supabase.co"
+  metrics_path: /customer/v1/privileged/metrics
+  basic_auth: { username: service_role, password: secret_key }
+  scrape_interval: 60s                # Supabase recommends about once a minute
+  signals:
+    disk:
+      alertname: SupabaseDiskUsageHigh
+      # node_exporter metrics on the database volume; mountpoint "/data" is 需核实 on a live project.
+      expr: '1 - (node_filesystem_avail_bytes{%(sel)s, mountpoint="/data"} / node_filesystem_size_bytes{%(sel)s, mountpoint="/data"})'
+      direction: above
+      levels: { P1: 0.80, P0: 0.95 }
+      for: { P1: 15m, P0: 5m }
+      summary: "Supabase {{ $labels.resource }} disk {{ $value | humanizePercentage }} used"
+      runbook_url: https://supabase.com/docs/guides/platform/database-size
+push:
+  email: supabase.email
+demo_samples:                          # exposition text served by the demo source; also the conformance fixture
+  normal: |
+    node_filesystem_size_bytes{mountpoint="/data"} 100000000000
+    node_filesystem_avail_bytes{mountpoint="/data"} 50000000000
+  P1: |
+    node_filesystem_size_bytes{mountpoint="/data"} 100000000000
+    node_filesystem_avail_bytes{mountpoint="/data"} 15000000000
+  P0: |
+    node_filesystem_size_bytes{mountpoint="/data"} 100000000000
+    node_filesystem_avail_bytes{mountpoint="/data"} 3000000000
