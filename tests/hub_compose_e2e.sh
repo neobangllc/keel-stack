@@ -78,15 +78,15 @@ PY
 }
 wait_for /p1 "[P1] [demo-app] SentryIssue" 90
 # GitHub workflow_run webhook, signed like GitHub does (X-Hub-Signature-256): failure on main -> P1, success -> resolved
-gh_post() {  # gh_post <conclusion> <event> -> HTTP status
+gh_post() {  # gh_post <conclusion> <event> [signature override] -> HTTP status
   local body sig
   body=$(printf '{"action":"completed","repository":{"full_name":"demo-org/demo-app","default_branch":"main"},"workflow_run":{"name":"CI","event":"%s","head_branch":"main","conclusion":"%s","run_number":7,"head_sha":"abc1234","html_url":"https://github.com/demo-org/demo-app/actions/runs/7","actor":{"login":"dev"}}}' "$2" "$1")
   sig=$(printf '%s' "$body" | GH_SECRET="$GH_SECRET" python3 -c 'import hashlib,hmac,os,sys; print(hmac.new(os.environ["GH_SECRET"].encode(), sys.stdin.buffer.read(), hashlib.sha256).hexdigest())')
+  sig="${3:-$sig}"
   curl -sS -o /dev/null -w '%{http_code}' -H "X-GitHub-Event: workflow_run" -H "X-Hub-Signature-256: sha256=$sig" -H "Content-Type: application/json" \
     --data-binary "$body" "http://127.0.0.1:9095/ingest/github?token=$TOKEN"
 }
-code=$(curl -sS -o /dev/null -w '%{http_code}' -H "X-GitHub-Event: workflow_run" -H "X-Hub-Signature-256: sha256=00" -H "Content-Type: application/json" \
-  -d '{"action":"completed"}' "http://127.0.0.1:9095/ingest/github?token=$TOKEN")
+code=$(gh_post failure push 0000)
 [ "$code" = 401 ] && echo "  [PASS] /ingest/github rejects a bad signature" || { echo "  [FAIL] bad GitHub signature -> $code"; exit 1; }
 code=$(gh_post failure pull_request)
 [ "$code" = 202 ] && echo "  [PASS] pull request CI failure ignored" || { echo "  [FAIL] pull request run -> $code"; exit 1; }
