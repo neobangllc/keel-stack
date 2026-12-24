@@ -4,6 +4,15 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
+> **v0.5.0 新增：告警通知中枢。** 面向小团队，飞书优先。数值类（磁盘、额度、拨测、证书、心跳）和事件类（Sentry、Stripe、服务商通知邮件）都按 P0/P1/P2 分级，送到飞书、Slack、Telegram 或 Discord。
+> - 最短路径：[10 分钟本地演示](docs/notification-hub-quickstart.md#2-10-分钟本地演示不需要任何服务商账号)，不需要任何服务商账号。
+> - 文档：[上手指南与 stack.yml 字段参考](docs/notification-hub-quickstart.md) · [设计、决定、接口](docs/notification-hub.md) · [示例](examples/notification-hub/README.md)。
+>
+> ```bash
+> keel-stack build && keel-stack deploy --yes && keel-stack verify --yes
+> ```
+
+
 初创团队一般不自建监控：错误用 Sentry，拨测用托管服务，告警进飞书群。真正容易出问题的是"接线"：新服务没人加拨测，Sentry 项目没配告警规则，告警渠道从来没测过。keel-stack 专门补这一块：
 
 1. **声明**：在 YAML 里写清楚。`stack.yml` 写每项能力用哪家服务、告警发到哪里；每个服务的 `health.yml` 写这个服务该有什么（以后由 [`keel`](https://github.com/brizenchi/keel) 生成）。凭据只写成 `${VAR}` 引用，真实值来自环境变量或 `.env`；
@@ -154,5 +163,6 @@ SaaS 业务 ──OTLP──► [Caddy TLS+鉴权] ──► OTel Collector（me
 - [与 `keel` 对接（keel.yml → health.yml → plan / apply / verify）](docs/keel-integration.md)
 - [运维手册、备份恢复与常见 Runbook](docs/operations.md)
 - [服务健康契约（`health.yml`）](docs/health-contract.md)
-- [告警通知中枢设计草案（尚未实现）](docs/notification-hub.md)
+- [告警通知中枢：上手指南](docs/notification-hub-quickstart.md)
+- [告警通知中枢：设计、决定、接口](docs/notification-hub.md)
 - [配置示例](examples/full-oss.stack.yml) · [更新日志](CHANGELOG.md) · [开源协议](LICENSE)
