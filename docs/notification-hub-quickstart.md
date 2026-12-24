@@ -30,7 +30,7 @@ keel-stack **只接入已经部署好的服务**：它生成配置并检查接�
 
 | 需要什么 | 说明 |
 |---|---|
-| 已经部署好的组件 | 二选一：<br>• **A. 自己部署**：Prometheus、Alertmanager、blackbox_exporter、alert-relay，用 Docker、Dokploy、Kubernetes 或其他方式都可以。版本参考：[`prom/prometheus:v2.55.1`](https://hub.docker.com/r/prom/prometheus)、[`prom/alertmanager:v0.27.0`](https://hub.docker.com/r/prom/alertmanager)、[`prom/blackbox-exporter:v0.25.0`](https://hub.docker.com/r/prom/blackbox-exporter)、`ghcr.io/brizenchi/keel-stack-relay:0.8.0`。对接要点见 [对接已部署的组件](notification-hub-run.md)。<br>• **B. Grafana Cloud 免费版**：Prometheus 和 Alertmanager 由 Grafana Cloud 托管，你只需要运行 Grafana Alloy（[`grafana/alloy:v1.5.1`](https://hub.docker.com/r/grafana/alloy)）和 alert-relay |
+| 已经部署好的组件 | 二选一：<br>• **A. 自己部署**：Prometheus、Alertmanager、blackbox_exporter、alert-relay，用 Docker、Dokploy、Kubernetes 或其他方式都可以。版本参考：[`prom/prometheus:v2.55.1`](https://hub.docker.com/r/prom/prometheus)、[`prom/alertmanager:v0.27.0`](https://hub.docker.com/r/prom/alertmanager)、[`prom/blackbox-exporter:v0.25.0`](https://hub.docker.com/r/prom/blackbox-exporter)、`ghcr.io/brizenchi/keel-stack-relay:0.9.0`。对接要点见 [对接已部署的组件](notification-hub-run.md)。<br>• **B. Grafana Cloud 免费版**：Prometheus 和 Alertmanager 由 Grafana Cloud 托管，你只需要运行 Grafana Alloy（[`grafana/alloy:v1.5.1`](https://hub.docker.com/r/grafana/alloy)）和 alert-relay |
 | 能拉取 relay 镜像 | `ghcr.io/brizenchi/keel-stack-relay` 是私有镜像。先用 GitHub 用户名和一个有 `read:packages` 权限的 token 执行 `docker login ghcr.io` |
 | Python 3.10 以上，加上 PyYAML | keel-stack CLI 需要 |
 | 公网地址或隧道 | 接真实服务商时需要，用 B 方式演示时也需要：服务商和 Grafana Cloud 要能访问到 alert-relay。可以用 `cloudflared tunnel --url http://localhost:9095` 或 `ngrok http 9095` |
@@ -48,9 +48,9 @@ keel-stack **只接入已经部署好的服务**：它生成配置并检查接�
 
 ```bash
 git clone https://github.com/brizenchi/keel-stack.git
-cd keel-stack && git checkout v0.8.0
+cd keel-stack && git checkout v0.9.0
 ./install.sh                      # 安装到 ~/.local/bin/keel-stack
-keel-stack --version              # keel-stack 0.8.0
+keel-stack --version              # keel-stack 0.9.0
 ```
 
 ---
@@ -69,6 +69,7 @@ ALERT_RELAY_WEBHOOK_TOKEN=$(openssl rand -hex 16)
 ALERT_WEBHOOK_P0_PROD=https://open.feishu.cn/open-apis/bot/v2/hook/你的P0群
 ALERT_WEBHOOK_P1_OPS=https://open.feishu.cn/open-apis/bot/v2/hook/你的P1群
 ALERT_WEBHOOK_P2_DIGEST=https://open.feishu.cn/open-apis/bot/v2/hook/你的P2群
+GITHUB_WEBHOOK_SECRET=$(openssl rand -hex 16)
 ENV
 keel-stack build                  # 生成 generated/hub/；本次需要的镜像、挂载和密钥见 generated/hub/RUNNING.md
 ```
@@ -95,7 +96,7 @@ keel-stack build                  # 生成 generated/hub/；本次需要的镜�
 
 **B. Grafana Cloud 免费版。**
 
-1. 注册 Grafana Cloud，在 stack 详情页拿到 Prometheus 和 Alertmanager 的地址、User，再建一个 Access Policy token。`.env` 里要填的变量见 [§3.8](#38-grafana-cloud-部署)。
+1. 注册 Grafana Cloud，在 stack 详情页拿到 Prometheus 和 Alertmanager 的地址、User，再建一个 Access Policy token。`.env` 里要填的变量见 [§3.8](#39-grafana-cloud-部署)。
 2. 在 `stack.yml` 里设置：
    - `hub.target: grafana-cloud`；
    - `hub.public_url` 写 relay 的公网地址（可以用隧道）；
@@ -154,6 +155,16 @@ curl -H "Authorization: Bearer $T" -H "Sentry-Hook-Resource: issue" -H "Content-
 curl -H "Authorization: Bearer $T" -H "Sentry-Hook-Resource: issue" -H "Content-Type: application/json" \
   -d '{"action":"resolved","data":{"issue":{"id":"101","title":"ZeroDivisionError: division by zero","level":"error","project":{"slug":"demo-backend"}}}}' \
   http://localhost:9095/ingest/sentry
+```
+
+**P1：主分支 CI 失败（GitHub webhook）。** 演示配置里有 `github-demo`，仓库 `demo-org/demo-app` 登记在 `demo-app` 下。按 GitHub 的方式签名后发送，P1 群会收到 `[P1] [demo-app] CIWorkflowFailed`；把 `failure` 改成 `success` 再发一次，会收到恢复卡片。
+
+```bash
+S=$(grep GITHUB_WEBHOOK_SECRET .env | cut -d= -f2)
+B='{"action":"completed","repository":{"full_name":"demo-org/demo-app","default_branch":"main"},"workflow_run":{"name":"CI","event":"push","head_branch":"main","conclusion":"failure","run_number":7,"html_url":"https://github.com/demo-org/demo-app/actions/runs/7"}}'
+SIG=$(printf '%s' "$B" | openssl dgst -sha256 -hmac "$S" | sed 's/^.* //')
+curl -H "X-GitHub-Event: workflow_run" -H "X-Hub-Signature-256: sha256=$SIG" -H "Content-Type: application/json" \
+  --data-binary "$B" "http://localhost:9095/ingest/github?token=$T"
 ```
 
 **P2：进入每日汇总。** `level: warning` 会被定为 P2。P2 不会立刻发送，而是先缓冲在 relay 里，每天 09:00（`Asia/Shanghai`）汇总成一条。演示时可以手动触发：
@@ -311,7 +322,46 @@ Sentry 没有飞书集成，所以新问题经中枢发送：
 
 级别：扣款失败是 P1；争议和打款失败是 P0。同一张发票后来付款成功（`invoice.paid`）会自动恢复。告警里只有事件类型和对象 ID，不包含金额和客户信息。
 
-### 3.5 Upstash、Resend：额度
+### 3.5 GitHub：主分支 CI 失败通知
+
+keel v3 起不再自己发 CI 通知，改由中枢接收 GitHub 的 `workflow_run` webhook：
+
+- 仓库**默认分支**上的 workflow 失败（`failure`）或超时（`timed_out`）→ P1；项目是 `tier: critical` 时 → P0。
+- 同一个 workflow 之后在默认分支上成功 → 恢复卡片。
+- PR 触发的运行（`pull_request`、`pull_request_target`）和其他分支上的运行都不通知。
+- 没登记的仓库按 P2 进每日汇总，卡片的项目显示为"未登记仓库 owner/repo"，提醒你把它加进 `projects.<名字>.repos`。
+
+`stack.yml`：
+
+```yaml
+resources:
+  github-acme:
+    provider: github
+    credentials: { webhook_secret: "${GITHUB_WEBHOOK_SECRET}" }   # 必填
+    used_by: [nichepop, shopkit]
+projects:
+  nichepop:
+    tier: critical                       # 失败 → P0
+    repos: [acme/nichepop-backend, acme/nichepop-web]
+  shopkit:
+    repos: [acme/shopkit]                # standard → P1
+```
+
+接线（`generated/hub/RUNNING.md` 的接线清单里也有）：
+
+1. 生成一个随机串作为 secret，比如 `openssl rand -hex 32`，写进 `.env`：`GITHUB_WEBHOOK_SECRET=...`，然后让 relay 重新读取环境变量（重启 relay）。
+2. 打开 GitHub 仓库（或整个组织）→ **Settings → Webhooks → Add webhook**：
+   - **Payload URL**：`https://hub.你的域名/ingest/github?token=<ALERT_RELAY_WEBHOOK_TOKEN>`
+   - **Content type**：`application/json`
+   - **Secret**：第 1 步的值。relay 会校验 `X-Hub-Signature-256`，签名不对返回 401。
+   - **Which events**：选 **Let me select individual events**，只勾 **Workflow runs**，取消默认的 Pushes。
+   - 勾选 **Active**，保存。
+3. GitHub 保存后会先发一个 `ping`，relay 返回 202（忽略），在 **Recent Deliveries** 里能看到。
+4. 想确认整条链路：在默认分支上故意让一次 CI 失败，P1 群会收到 `[P1] [项目] CIWorkflowFailed`；修好后再跑一次成功，会收到 `[RESOLVED]`。
+
+一个组织 webhook 可以覆盖组织下所有仓库，只需在 `repos` 里登记关心的仓库。没人修的失败 72 小时后自动结束。发布、部署类 workflow 的失败也会走同一条规则（它们也是 `workflow_run`）；不想要的话，在 GitHub 里只对需要的仓库配置 webhook，或者在团队映射文件（`hub.mappings`）里写自己的规则。
+
+### 3.6 Upstash、Resend：额度
 
 | 服务商 | 去哪里拿凭据 | `.env` | 告警 |
 |---|---|---|---|
@@ -325,7 +375,7 @@ Sentry 没有飞书集成，所以新问题经中枢发送：
 
 **需核实：** 字段名取自官方 OpenAPI 文档，还没有用真实账号验证过。
 
-### 3.6 拨测和证书
+### 3.7 拨测和证书
 
 在项目下写 `probes`，就会自动检查三件事：
 
@@ -348,7 +398,7 @@ curl -fsS "https://hub.你的域名/heartbeat/nichepop-nightly-export?token=$TOK
 
 超过 `max_age` 没有上报就报 P1，一次都没上报过也报 P1。
 
-### 3.7 Better Stack、PagerDuty：P0 升级（可选）
+### 3.8 Better Stack、PagerDuty：P0 升级（可选）
 
 默认情况下，P0 不会转给外部值班工具，只是未恢复时每 30 分钟重复提醒一次。需要电话、排班或"未确认就升级"时，可以加一个升级出口：
 
@@ -369,7 +419,7 @@ hub:
 
 如果 Better Stack 自己的通知（邮件、Slack 等）已经能送到团队的群，就在 `resources` 里给它写 `delivery: native`。这样中枢只记录"已覆盖"，不会重复转发。
 
-### 3.8 Grafana Cloud 部署
+### 3.9 Grafana Cloud 部署
 
 这种部署方式不需要自己跑 Prometheus 和 Alertmanager。只需要改一行配置：
 
@@ -520,9 +570,9 @@ rm -rf generated/hub
 
 | 字段 | 说明 |
 |---|---|
-| `provider` | 服务商模块名。内置的有 `supabase`、`upstash`、`resend`、`json`、`sentry`、`stripe`、`betterstack` |
+| `provider` | 服务商模块名。内置的有 `supabase`、`upstash`、`resend`、`json`、`sentry`、`stripe`、`betterstack`、`github` |
 | `delivery` | `hub`（默认）或 `native`。`native` 表示服务商自己的通知已经能到群，中枢只记录"已覆盖" |
-| `credentials` | 凭据，键名由模块规定，值写 `${VAR}`：<br>• supabase：`secret_key`<br>• upstash：`email`、`api_key`<br>• resend：`api_key`<br>• sentry：`client_secret`<br>• stripe：`webhook_secret`<br>缺少拉取需要的凭据时，拉取自动关闭 |
+| `credentials` | 凭据，键名由模块规定，值写 `${VAR}`：<br>• supabase：`secret_key`<br>• upstash：`email`、`api_key`<br>• resend：`api_key`<br>• sentry：`client_secret`<br>• stripe：`webhook_secret`<br>• github：`webhook_secret`（必填）<br>缺少拉取需要的凭据时，拉取自动关闭 |
 | `pull` | 覆盖阈值，比如 `{disk: {P1: 0.8, P0: 0.95, for: 10m}}`；写 `{disk: false}` 关闭这个信号；写 `false` 关闭全部拉取 |
 | `push` | 接收哪些推送：`[email]`、`[webhook]`。默认是模块支持的全部 |
 | `used_by` | 使用这个资源的项目，会显示在卡片上 |
@@ -538,4 +588,5 @@ rm -rf generated/hub
 | `probes` | 拨测的 URL 列表 |
 | `heartbeats` | `[{name, max_age}]`，上报地址是 `/heartbeat/<name>` |
 | `aliases` | 其他系统里的名字，比如 Sentry 项目的 slug。事件里出现这些名字时，会被识别为这个项目 |
+| `repos` | GitHub 仓库，写 `owner/repo`。这些仓库的 CI 失败归到这个项目；一个仓库只能属于一个项目 |
 | `runbook` | 处理手册的链接 |

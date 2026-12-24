@@ -34,7 +34,7 @@ hub:
   mentions:
     oncall: { feishu: ou_0123456789abcdef, telegram: "@acme_oncall" }
   email_ingest: [cloudflare-worker, http]    # + imap (set hub.imap.host/user/password)
-  mappings: [mappings/acme-billing.webhook.yml]
+  mappings: [mappings/acme-billing.webhook.yml]   # optional: + mappings/github-deployments.webhook.yml (failed GitHub deployments)
 
 resources:
   supabase-main:                        # one database shared by three projects: declared once
@@ -61,6 +61,10 @@ resources:
     provider: stripe
     credentials: { webhook_secret: "${STRIPE_WEBHOOK_SECRET}" }
     used_by: [nichepop]
+  github-acme:                          # GitHub org webhook: failed CI on a default branch (critical -> P0, else P1)
+    provider: github
+    credentials: { webhook_secret: "${GITHUB_WEBHOOK_SECRET}" }
+    used_by: [nichepop, shopkit, ledger]
   betterstack-acme:
     provider: betterstack
     delivery: native                    # Better Stack notifies the team itself; the hub only records it
@@ -70,11 +74,13 @@ projects:
   nichepop:
     tier: critical                      # probe down -> P0 (3m); others -> P1 (5m)
     aliases: [nichepop-backend, nichepop-web]   # Sentry project slugs
+    repos: [acme/nichepop-backend, acme/nichepop-web]   # GitHub repositories (CI failure notifications)
     probes: [https://nichepop.com/healthz]
     heartbeats: [{ name: nichepop-nightly-export, max_age: 26h }]
   shopkit:
     tier: standard
     aliases: [shopkit]
+    repos: [acme/shopkit]
     probes: [https://shopkit.acme.dev/healthz]
   ledger:
     tier: best-effort

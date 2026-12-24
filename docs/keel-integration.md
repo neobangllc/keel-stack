@@ -147,6 +147,25 @@ The settings live in `keel.yml` under `service.observability`: `verify_sentry` t
 | Variable | `POST_DEPLOY_READY_URL` | `https://orders.example.com/readyz` (optional, as above) |
 | Secret / Variable | `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, `SENTRY_PROJECT` | as in step 4 |
 
+## 7. CI failure notifications (keel v3 → keel-stack)
+
+keel v3 no longer sends its own CI notifications. Failed CI on a default branch reaches the team through the notification hub instead:
+
+```yaml
+# stack.yml (operations repo)
+resources:
+  github-org:
+    provider: github
+    credentials: { webhook_secret: "${GITHUB_WEBHOOK_SECRET}" }
+    used_by: [orders-api]
+projects:
+  orders-api:
+    tier: critical                  # failed CI -> P0 (otherwise P1)
+    repos: [acme/orders-api]
+```
+
+A GitHub repository or organization webhook (`<public_url>/ingest/github?token=…`, content type `application/json`, the same secret, only the "Workflow runs" event) sends `workflow_run` events to alert-relay. Failures and timeouts on the default branch alert, and the next success of the same workflow resolves. Pull-request runs and other branches are ignored, and repositories missing from `projects.<name>.repos` arrive as P2. The steps are in the quickstart, [§3.5](notification-hub-quickstart.md#35-github主分支-ci-失败通知), and in `generated/hub/RUNNING.md`.
+
 ## External dead-man's switch (`keel` probes → alert-relay)
 
 If you run keel-stack's alert-relay, alerts depend on it. Let keel's scheduled probes watch it from GitHub Actions:

@@ -236,6 +236,23 @@ def section_validation() -> None:
     check("supabase without secret key: pull off, email only (warning)", any("pulling metrics is off" in x for x in w), str(w))
     hub = load_hub(copy.deepcopy(base) | {"resources": {"db": {"provider": "supabase", "project_ref": "abcdefghijklmnopqrst", "push": ["email"]}}}, DEMO.parent)
     check("... and builds no scrape job for it", not hub.pull_resources() and hub.resources[0].push == ["email"])
+    # github: webhook secret required, repos map to projects
+    check("github resource without webhook_secret is rejected", any("credentials.webhook_secret: required" in e for e in errs(lambda r: r["resources"]["github-demo"].pop("credentials"))))
+    check("github webhook_secret must be a ${VAR}", any("${VAR}" in e for e in errs(lambda r: r["resources"]["github-demo"].update(credentials={"webhook_secret": "plain"}))))
+    check("a repo under two projects is rejected", any("more than one project" in e for e in errs(lambda r: r["projects"].update(other={"tier": "standard", "repos": ["demo-org/demo-app"]}))))
+    hub = load_hub(copy.deepcopy(base), DEMO.parent)
+    lk = hub.lookups()
+    check("projects.repos -> projects.by_alias, tiers -> projects.tier", lk["projects.by_alias"].get("demo-org/demo-app") == "demo-app" and lk["projects.tier"].get("demo-app") == "standard", str(lk))
+    gh = next(m for m in hub.mappings if m.get("name") == "github")
+    check("github mapping verifies with the resource's secret variable", gh["verify"]["hmac_sha256"]["secret_env"] == "GITHUB_WEBHOOK_SECRET" and "examples" not in gh)
+    raw = copy.deepcopy(base)
+    raw["resources"]["github-demo"]["credentials"] = {"webhook_secret": "${GH_HOOK_SECRET_DEMO}"}
+    gh = next(m for m in load_hub(raw, DEMO.parent).mappings if m.get("name") == "github")
+    check("a renamed secret variable flows into the relay mapping", gh["verify"]["hmac_sha256"]["secret_env"] == "GH_HOOK_SECRET_DEMO")
+    _, f3 = build_files(raw_of(DEMO), DEMO.parent)
+    run = f3["RUNNING.md"]
+    check("RUNNING.md: GitHub webhook steps (URL, application/json, secret, Workflow runs only)",
+          "/ingest/github?token=" in run and "application/json" in run and "X-Hub-Signature-256" in run and '"Workflow runs"' in run and "`GITHUB_WEBHOOK_SECRET`" in run, run[-1500:])
 
 
 def section_metric_sources() -> None:
@@ -276,9 +293,15 @@ def section_event_sources() -> None:
         for ex in m.get("examples") or []:
             doc = ex.get("body") if m["kind"] == "webhook" else ex.get("email")
             hit = ingest.match_mapping([m], m["kind"], str(m.get("name") or ""), doc, ex.get("headers") or {})
-            alert = ingest.build_alert(m, doc, {"projects.by_alias": {"ledger": "ledger"}}, now=1.8e9) if hit else None
-            want = (ex.get("expect") or {}).get("labels") or {}
-            check(f"{name}: {ex['name']}", bool(alert) and all(alert["labels"].get(k) == str(v) for k, v in want.items()), json.dumps(alert))
+            expect = ex.get("expect") or {}
+            if expect.get("matched") is False:
+                check(f"{name}: {ex['name']} (not matched)", hit is None)
+                continue
+            alert = ingest.build_alert(m, doc, ex.get("lookups") or {"projects.by_alias": {"ledger": "ledger"}}, now=1.8e9) if hit else None
+            want = expect.get("labels") or {}
+            resolved = bool(alert) and alert["endsAt"] == ingest._iso(1.8e9)
+            check(f"{name}: {ex['name']}", bool(alert) and all(alert["labels"].get(k) == str(v) for k, v in want.items())
+                  and (expect.get("status") is None or resolved == (expect["status"] == "resolved")), json.dumps(alert))
 
 
 def section_email_sources() -> None:

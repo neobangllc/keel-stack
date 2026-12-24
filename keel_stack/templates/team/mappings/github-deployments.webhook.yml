@@ -1,0 +1,62 @@
+# Optional: failed GitHub deployments (deployment_status webhook) -> alert; the next successful
+# deployment to the same environment resolves it. Served at /ingest/github-deployments.
+# Turn it on: add mappings/github-deployments.webhook.yml to hub.mappings, then in GitHub add a
+# webhook with Payload URL <public_url>/ingest/github-deployments?token=<ALERT_RELAY_WEBHOOK_TOKEN>,
+# Content type application/json, the same secret, and only the "Deployment statuses" event.
+# Failed release *workflows* need nothing extra: they are workflow_run events (/ingest/github).
+provider: github-deployments
+kind: webhook
+name: github-deployments
+verify:
+  hmac_sha256: { header: X-Hub-Signature-256, prefix: "sha256=", secret_env: GITHUB_WEBHOOK_SECRET }
+match:
+  header: { X-GitHub-Event: deployment_status }
+  jsonpath:
+    "$.deployment_status.state": [failure, error, success]
+    # "$.deployment.environment": [production]     # only watch some environments
+alert:
+  alertname: DeploymentFailed
+  severity:
+    jsonpath: "$.repository.full_name"
+    lookup: [projects.by_alias, projects.tier]
+    map: { critical: P0, standard: P1, best-effort: P1 }
+    map_default: P2
+  labels:
+    provider: github
+    project:
+      jsonpath: "$.repository.full_name"
+      lookup: projects.by_alias
+      lookup_miss: "未登记仓库 {{ $.repository.full_name }}"
+    repo: { jsonpath: "$.repository.full_name" }
+    environment: { jsonpath: "$.deployment.environment" }
+  annotations:
+    title: { template: "{{ $.repository.full_name }}: deployment to {{ $.deployment.environment }} {{ $.deployment_status.state }}" }
+    description: { template: "ref {{ $.deployment.ref }} · {{ $.deployment_status.description }}", max_chars: 300 }
+    url: { jsonpath: "$.deployment_status.target_url" }
+resolve:
+  when: { jsonpath: { "$.deployment_status.state": [success] } }
+  after: 72h
+examples:
+  - name: deployment failed
+    headers: { X-GitHub-Event: deployment_status }
+    lookups: { projects.by_alias: { acme/ledger: ledger }, projects.tier: { ledger: best-effort } }
+    body:
+      repository: { full_name: acme/ledger }
+      deployment: { environment: production, ref: main }
+      deployment_status: { state: failure, description: "health check failed", target_url: "https://github.com/acme/ledger/actions/runs/9" }
+    expect: { status: firing, labels: { alertname: DeploymentFailed, severity: P1, project: ledger, environment: production } }
+  - name: next deployment succeeded
+    headers: { X-GitHub-Event: deployment_status }
+    lookups: { projects.by_alias: { acme/ledger: ledger }, projects.tier: { ledger: best-effort } }
+    body:
+      repository: { full_name: acme/ledger }
+      deployment: { environment: production, ref: main }
+      deployment_status: { state: success }
+    expect: { status: resolved, labels: { alertname: DeploymentFailed, environment: production } }
+  - name: in-progress deployment ignored
+    headers: { X-GitHub-Event: deployment_status }
+    body:
+      repository: { full_name: acme/ledger }
+      deployment: { environment: production }
+      deployment_status: { state: in_progress }
+    expect: { matched: false }

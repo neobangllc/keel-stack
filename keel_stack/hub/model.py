@@ -59,6 +59,7 @@ class Project:
     probes: list[str] = field(default_factory=list)
     heartbeats: list[dict[str, Any]] = field(default_factory=list)
     aliases: list[str] = field(default_factory=list)
+    repos: list[str] = field(default_factory=list)          # owner/repo (code hosting events, e.g. CI runs)
     runbook: str = ""
     source: str = "stack.yml"
 
@@ -116,9 +117,9 @@ class Hub:
         by_alias: dict[str, str] = {}
         for p in self.projects:
             by_alias[p.name] = p.name
-            for a in p.aliases:
+            for a in p.aliases + p.repos:
                 by_alias[str(a)] = p.name
-        return {"resources.by_id": by_id, "projects.by_alias": by_alias}
+        return {"resources.by_id": by_id, "projects.by_alias": by_alias, "projects.tier": {p.name: p.tier for p in self.projects}}
 
 
 def _load_yaml(path: pathlib.Path) -> dict[str, Any]:
@@ -322,7 +323,8 @@ def load_hub(raw: dict[str, Any], base_dir: pathlib.Path) -> Hub:
             except (KeyError, ValueError, AttributeError) as exc:
                 errors.append(f"projects.{pname}.heartbeats: each needs name and max_age ({exc})")
         projects.append(Project(name=str(pname), tier=tier, probes=[str(u) for u in p.get("probes") or []], heartbeats=hbs,
-                                aliases=[str(a) for a in p.get("aliases") or []], runbook=str(p.get("runbook") or "")))
+                                aliases=[str(a) for a in p.get("aliases") or []], repos=[str(r) for r in p.get("repos") or []],
+                                runbook=str(p.get("runbook") or "")))
         seen.add(str(pname))
     if raw.get("health_sources") and h.get("discover_projects", True):
         try:
@@ -348,6 +350,9 @@ def load_hub(raw: dict[str, Any], base_dir: pathlib.Path) -> Hub:
             if p.source == "health.yml" and shared in p.aliases:
                 p.aliases.remove(shared)
         warnings.append(f"health_sources: Sentry project {shared!r} is shared by several services; add it to projects.<name>.aliases to choose one")
+    repo_names = [r for p in projects for r in p.repos]
+    for dup in sorted({r for r in repo_names if repo_names.count(r) > 1}):
+        errors.append(f"repo {dup!r} is listed under more than one project (projects.*.repos)")
     hb_names = [hb["name"] for p in projects for hb in p.heartbeats]
     for dup in sorted({n for n in hb_names if hb_names.count(n) > 1}):
         errors.append(f"heartbeat name {dup!r} is used twice")
@@ -374,6 +379,8 @@ def load_hub(raw: dict[str, Any], base_dir: pathlib.Path) -> Hub:
         for key, val in (r.get("credentials") or {}).items():
             cred_refs[str(key)] = _ref(val, f"{where}.credentials.{key}", errors)
         for key, spec in (module.get("credentials") or {}).items():
+            if (spec or {}).get("required") and key not in cred_refs and delivery == "hub":
+                errors.append(f"{where}.credentials.{key}: required by provider {provider} ({(spec or {}).get('help', '')})")
             if key not in cred_refs and (spec or {}).get("env_name"):
                 cred_refs[key] = str(spec["env_name"])
         demo_r = bool(r.get("demo", False)) or (demo and bool(r.get("demo", False)))

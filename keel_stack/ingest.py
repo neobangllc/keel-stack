@@ -93,7 +93,8 @@ def resolve_value(spec: Any, doc: Any, lookups: dict[str, dict[str, str]] | None
     """A label / annotation value from its spec.
 
     spec forms: "literal" | {value} | {jsonpath} | {template} | {from: field(s), regex}
-    plus optional {map: {...}}, {lookup: name}, {default}, {max_chars}.
+    plus optional {lookup: name | [names]} (applied in order; a miss keeps the value, or uses
+    `lookup_miss`), {map: {...}} (+ `map_default` for unmapped values), {default}, {max_chars}.
     """
     if not isinstance(spec, dict):
         return _text(spec)
@@ -119,12 +120,28 @@ def resolve_value(spec: Any, doc: Any, lookups: dict[str, dict[str, str]] | None
             else:
                 out = val
                 break
-    if out and isinstance(spec.get("map"), dict):
-        out = _text(spec["map"].get(out, out))
     if out and spec.get("lookup"):
-        # A miss keeps the raw value (an unknown Sentry project still names itself).
-        table = (lookups or {}).get(str(spec["lookup"])) or {}
-        out = _text(table.get(out, out))
+        # A miss keeps the raw value (an unknown Sentry project still names itself), unless
+        # `lookup_miss` says what to use instead (a template over the event).
+        names = spec["lookup"] if isinstance(spec["lookup"], list) else [spec["lookup"]]
+        for i, name in enumerate(names):
+            table = (lookups or {}).get(str(name)) or {}
+            if out in table:
+                out = _text(table[out])
+            else:
+                if i == 0 and "lookup_miss" in spec:
+                    out = render_template(_text(spec["lookup_miss"]), doc)
+                    break
+                if "map_default" in spec:
+                    out = ""
+                    break
+    if out and isinstance(spec.get("map"), dict):
+        if out in spec["map"]:
+            out = _text(spec["map"][out])
+        elif "map_default" in spec:
+            out = _text(spec["map_default"])
+    elif not out and "map_default" in spec:
+        out = _text(spec["map_default"])
     if not out and "default" in spec:
         out = _text(spec["default"])
     max_chars = spec.get("max_chars")
@@ -141,13 +158,21 @@ def _any_substring(haystack: str, needles: list[Any]) -> bool:
 
 
 def condition_matches(cond: dict[str, Any] | None, doc: Any, headers: dict[str, str] | None = None) -> bool:
-    """All given keys must match. Keys: jsonpath, header, from, subject_any, text_any, require_auth."""
+    """All given keys must match. Keys: jsonpath, jsonpath_not, same, header, from, subject_any, text_any, require_auth."""
     if not cond:
         return True
     hdrs = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
     for path, allowed in (cond.get("jsonpath") or {}).items():
         vals = allowed if isinstance(allowed, list) else [allowed]
         if _text(jsonpath(doc, path)) not in [_text(v) for v in vals]:
+            return False
+    for path, banned in (cond.get("jsonpath_not") or {}).items():
+        vals = banned if isinstance(banned, list) else [banned]
+        if _text(jsonpath(doc, path)) in [_text(v) for v in vals]:
+            return False
+    for pair in cond.get("same") or []:  # two fields of the event must be equal (and non-empty)
+        a, b = (_text(jsonpath(doc, p)) for p in pair)
+        if not a or a != b:
             return False
     for name, want in (cond.get("header") or {}).items():
         vals = want if isinstance(want, list) else [want]
@@ -186,7 +211,7 @@ def verify_request(mapping: dict[str, Any], raw: bytes, headers: dict[str, str],
         if not secret:
             return True, "signature secret not set; relay token only"
         got = hdrs.get(str(spec.get("header") or "").lower(), "")
-        want = hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
+        want = str(spec.get("prefix") or "") + hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
         return (hmac.compare_digest(got, want), "hmac ok" if hmac.compare_digest(got, want) else "bad hmac signature")
     if "timestamped_hmac_sha256" in v:
         # Header "t=<unix>,v1=<hex>"; signed text "<t>.<body>" (the scheme Stripe uses).
@@ -220,7 +245,10 @@ def build_alert(mapping: dict[str, Any], doc: Any, lookups: dict[str, dict[str, 
     now = time.time() if now is None else now
     spec = mapping.get("alert") or {}
     alertname = resolve_value(spec.get("alertname", "ProviderEvent"), doc, lookups) or "ProviderEvent"
-    severity = str(spec.get("severity") or "P1").upper()
+    sev_spec = spec.get("severity") or "P1"
+    severity = (resolve_value(sev_spec, doc, lookups) if isinstance(sev_spec, dict) else str(sev_spec)).upper()
+    if severity not in SEVERITIES:
+        severity = "P1"
     for rule in spec.get("severity_rules") or []:
         if condition_matches(rule.get("when"), doc):
             if rule.get("severity"):
@@ -274,8 +302,12 @@ def validate_mapping(m: dict[str, Any]) -> list[str]:
     if m.get("kind") == "webhook" and not re.match(r"^[a-z0-9][a-z0-9_-]*$", str(m.get("name") or "")):
         errs.append(f"{label}: webhook mappings need a name (served at /ingest/<name>)")
     alert = m.get("alert") or {}
-    sev = str(alert.get("severity") or "P1").upper()
-    if sev not in SEVERITIES:
+    sev_spec = alert.get("severity") or "P1"
+    if isinstance(sev_spec, dict):
+        outcomes = [str(v).upper() for v in (sev_spec.get("map") or {}).values()] + ([str(sev_spec["map_default"]).upper()] if "map_default" in sev_spec else [])
+        if not outcomes or any(o not in SEVERITIES for o in outcomes):
+            errs.append(f"{label}: a computed severity needs map / map_default values among P0/P1/P2")
+    elif str(sev_spec).upper() not in SEVERITIES:
         errs.append(f"{label}: severity must be one of P0/P1/P2")
     for r in alert.get("severity_rules") or []:
         if r.get("severity") and str(r["severity"]).upper() not in SEVERITIES:

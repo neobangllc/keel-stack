@@ -154,13 +154,13 @@ flowchart LR
 
 ## 6. 事件类：接入层与映射文件
 
-适用于 Sentry 新错误、Stripe 扣款失败、服务商的通知邮件这类事件。
+适用于 Sentry 新错误、Stripe 扣款失败、GitHub 主分支 CI 失败、服务商的通知邮件这类事件。
 
 ### 6.1 接入层做什么
 
 接入层是 alert-relay 上的一组端点：`/ingest/<name>` 接 webhook，`/ingest/email` 接邮件。每收到一个请求，依次做五件事：
 
-1. **验证来源。** relay token 必须正确；映射文件声明了签名方式、并且设置了签名密钥时，还要验签。签名方式是通用的 `hmac_sha256` 或 `timestamped_hmac_sha256`，不按服务商写代码。
+1. **验证来源。** relay token 必须正确；映射文件声明了签名方式、并且设置了签名密钥时，还要验签。签名方式是通用的 `hmac_sha256`（可带前缀，比如 GitHub 的 `sha256=`）或 `timestamped_hmac_sha256`，不按服务商写代码。
 2. **选映射。** 找到第一个 `match` 条件命中的映射文件。没有命中就返回 202，算作 ignored。
 3. **转换。** 按 JSONPath、模板、正则和查表规则生成标签与注解，再按 `severity_rules` 定级别。
 4. **定恢复时间。** 命中 `resolve.when`（恢复事件）就设 `endsAt=now`；否则设 `endsAt = now + resolve.after`，到时自动结束。
@@ -174,15 +174,16 @@ flowchart LR
 
 - [`sentry.webhook.yml`](../keel_stack/hub/mappings/sentry.webhook.yml)
 - [`stripe.webhook.yml`](../keel_stack/hub/mappings/stripe.webhook.yml)
+- [`github.webhook.yml`](../keel_stack/hub/mappings/github.webhook.yml)：`workflow_run`，默认分支上失败或超时报警（项目 `tier: critical` → P0，其余 → P1，未登记仓库 → P2），同一 workflow 后续成功即恢复；PR 触发的运行和其他分支不通知
 - [`supabase.email.yml`](../keel_stack/hub/mappings/supabase.email.yml)
 
-团队自己的映射文件写在 `hub.mappings` 里，例子见 [`examples/notification-hub/mappings/acme-billing.webhook.yml`](../examples/notification-hub/mappings/acme-billing.webhook.yml)。字段说明见 [§18.2](#182-事件来源-provider)。
+团队自己的映射文件写在 `hub.mappings` 里，例子见 [`examples/notification-hub/mappings/acme-billing.webhook.yml`](../examples/notification-hub/mappings/acme-billing.webhook.yml)；可选的 GitHub 部署失败（`deployment_status`）见 [`github-deployments.webhook.yml`](../examples/notification-hub/mappings/github-deployments.webhook.yml)。字段说明见 [§18.2](#182-事件来源-provider)。
 
 ### 6.3 恢复判断
 
 | 情况 | 做法 |
 |---|---|
-| 服务商会发恢复事件（Sentry 标记已解决、Stripe 后续付款成功） | `resolve.when` 命中后，以相同标签发送 `endsAt=now`，Alertmanager 随后发出恢复卡片 |
+| 服务商会发恢复事件（Sentry 标记已解决、Stripe 后续付款成功、GitHub 同一 workflow 后续成功） | `resolve.when` 命中后，以相同标签发送 `endsAt=now`，Alertmanager 随后发出恢复卡片 |
 | 服务商不发恢复事件（大多数通知邮件） | `resolve.after` 到时自动结束。同样的事件再来，会延长 `endsAt` |
 | 数值类 | 规则不再满足时，Prometheus 自己会让告警恢复 |
 
@@ -427,12 +428,12 @@ v0.8.0 起这些都不是 keel-stack 命令。每次 build 生成的 `RUNNING.md
   | 字段 | 说明 |
   |---|---|
   | `provider`、`kind`、`name` | 服务商；`webhook` 或 `email`；`name` 决定接入地址 `/ingest/<name>` |
-  | `verify` | `hmac_sha256` 或 `timestamped_hmac_sha256`，写 `header` 和 `secret_env` |
-  | `match` | 条件可以是 `jsonpath`、`header`、`from`、`subject_any`、`text_any`、`require_auth` |
-  | `alert` | `alertname`、`severity`、`severity_rules`、`labels`、`annotations`。每个值可以写成 `value`、`jsonpath`、`template`、`from` 加 `regex`，再加 `map`、`lookup`（查 `resources.by_id` 或 `projects.by_alias`）、`default`、`max_chars` |
+  | `verify` | `hmac_sha256`（可选 `prefix`，比如 `sha256=`）或 `timestamped_hmac_sha256`，写 `header` 和 `secret_env` |
+  | `match` | 条件可以是 `jsonpath`、`jsonpath_not`（这些值不命中）、`same`（两个字段相等且非空，比如分支等于默认分支）、`header`、`from`、`subject_any`、`text_any`、`require_auth` |
+  | `alert` | `alertname`、`severity`、`severity_rules`、`labels`、`annotations`。每个值可以写成 `value`、`jsonpath`、`template`、`from` 加 `regex`，再加 `lookup`（查 `resources.by_id`、`projects.by_alias`、`projects.tier`；写列表时依次查）、`lookup_miss`（第一张表查不到时用的模板）、`map`、`map_default`（没有映射到时的值）、`default`、`max_chars`。先查表，再 `map`。`severity` 也可以写成这样的取值规则（结果必须是 P0/P1/P2） |
   | `resolve` | `when`、`after` |
   | `examples` | 测试用例 |
-- **内置：** `sentry.webhook`、`stripe.webhook`、`supabase.email`。
+- **内置：** `sentry.webhook`、`stripe.webhook`、`github.webhook`、`supabase.email`。
 - **怎么新增：** **加一个文件**，列在 `hub.mappings` 里（或者在服务商模块的 `push` 里引用）。不需要写代码。
 - **要过的测试：** 文件里的 `examples` 必须全部通过：命中或不命中、标签符合预期、状态正确，并且符合统一事件模型。内置映射文件由 `tests/test_relay_hub.py` 检查，`examples/` 下的由 `tests/test_hub.py` 检查。
 

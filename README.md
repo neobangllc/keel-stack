@@ -27,11 +27,11 @@ keel-stack build [--check]                 # validate, then native configs in ge
 - silences with `amtool`;
 - sending the P2 digest now with `curl POST <relay>/digest/flush`;
 - the Grafana Cloud upload with `mimirtool`;
-- a wiring checklist per resource (what to set up at Sentry, Stripe, Supabase, …).
+- a wiring checklist per resource (what to set up at Sentry, Stripe, GitHub, Supabase, …).
 
 What gets alerted, and where:
 - numeric checks: disk, quota, probes, certificates, heartbeats;
-- provider events: Sentry, Stripe, notification emails;
+- provider events: Sentry, Stripe, failed CI on GitHub default branches, notification emails;
 - graded P0/P1/P2 and delivered to Feishu, Slack, Telegram or Discord.
 
 The relay ships as an image: `ghcr.io/brizenchi/keel-stack-relay:<version>` (amd64 and arm64; private like this repository, so run `docker login ghcr.io` first).
@@ -47,7 +47,7 @@ The relay ships as an image: `ghcr.io/brizenchi/keel-stack-relay:<version>` (amd
 ## Install
 
 ```bash
-git clone https://github.com/brizenchi/keel-stack.git && cd keel-stack && git checkout v0.8.0
+git clone https://github.com/brizenchi/keel-stack.git && cd keel-stack && git checkout v0.9.0
 ./install.sh                  # links ~/.local/bin/keel-stack (needs Python 3.10+ with PyYAML, or uv)
 keel-stack --version
 ```

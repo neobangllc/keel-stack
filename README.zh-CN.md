@@ -37,7 +37,7 @@ keel-stack build [--check]                 # 先 validate，再把原生配置�
 
 告警覆盖两类：
 - 数值类：磁盘、额度、拨测、证书、心跳；
-- 事件类：Sentry、Stripe、服务商通知邮件。
+- 事件类：Sentry、Stripe、GitHub 主分支 CI 失败、服务商通知邮件。
 
 都按 P0/P1/P2 分级，送到飞书、Slack、Telegram 或 Discord。
 
@@ -54,7 +54,7 @@ relay 以镜像发布：`ghcr.io/brizenchi/keel-stack-relay:<版本>`（amd64 �
 ## 安装
 
 ```bash
-git clone https://github.com/brizenchi/keel-stack.git && cd keel-stack && git checkout v0.8.0
+git clone https://github.com/brizenchi/keel-stack.git && cd keel-stack && git checkout v0.9.0
 ./install.sh                  # 链接到 ~/.local/bin/keel-stack（需要 Python 3.10+ 和 PyYAML，或者 uv）
 keel-stack --version
 ```

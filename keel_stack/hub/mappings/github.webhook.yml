@@ -1,0 +1,92 @@
+# Event source provider: GitHub Actions runs (workflow_run webhook). Served at /ingest/github.
+# Failed / timed-out runs on the repository's default branch alert; the next successful run of the
+# same workflow on that branch resolves the alert. Runs triggered by pull requests and runs on other
+# branches are ignored. Severity follows the project's tier (critical -> P0, otherwise P1);
+# a repository not listed under projects.<name>.repos arrives as P2 and the card says so.
+provider: github
+kind: webhook
+name: github
+verify:
+  hmac_sha256: { header: X-Hub-Signature-256, prefix: "sha256=", secret_env: GITHUB_WEBHOOK_SECRET }
+match:
+  header: { X-GitHub-Event: workflow_run }
+  jsonpath:
+    "$.action": [completed]
+    "$.workflow_run.conclusion": [failure, timed_out, success]
+  jsonpath_not:
+    "$.workflow_run.event": [pull_request, pull_request_target]
+  same:
+    - ["$.workflow_run.head_branch", "$.repository.default_branch"]
+alert:
+  alertname: CIWorkflowFailed
+  severity:
+    jsonpath: "$.repository.full_name"
+    lookup: [projects.by_alias, projects.tier]
+    map: { critical: P0, standard: P1, best-effort: P1 }
+    map_default: P2
+  labels:
+    provider: github
+    project:
+      jsonpath: "$.repository.full_name"
+      lookup: projects.by_alias
+      lookup_miss: "未登记仓库 {{ $.repository.full_name }}"
+    repo: { jsonpath: "$.repository.full_name" }
+    workflow: { jsonpath: "$.workflow_run.name" }
+    branch: { jsonpath: "$.workflow_run.head_branch" }
+  annotations:
+    title: { template: "{{ $.repository.full_name }}: {{ $.workflow_run.name }} {{ $.workflow_run.conclusion }} on {{ $.workflow_run.head_branch }}" }
+    description: { template: "run #{{ $.workflow_run.run_number }} · commit {{ $.workflow_run.head_sha }} · by {{ $.workflow_run.actor.login }}", max_chars: 300 }
+    url: { jsonpath: "$.workflow_run.html_url" }
+resolve:
+  when: { jsonpath: { "$.workflow_run.conclusion": [success] } }
+  after: 72h                           # a failure nobody fixes stops repeating after 3 days
+examples:
+  - name: default-branch failure of a critical project is P0
+    headers: { X-GitHub-Event: workflow_run }
+    lookups: { projects.by_alias: { acme/api: api }, projects.tier: { api: critical } }
+    body:
+      action: completed
+      repository: { full_name: acme/api, default_branch: main }
+      workflow_run: { name: CI, event: push, head_branch: main, conclusion: failure, run_number: 42, head_sha: abc123, html_url: "https://github.com/acme/api/actions/runs/1", actor: { login: dev } }
+    expect: { status: firing, labels: { alertname: CIWorkflowFailed, severity: P0, project: api, repo: acme/api, workflow: CI, branch: main } }
+  - name: standard project timed out is P1
+    headers: { X-GitHub-Event: workflow_run }
+    lookups: { projects.by_alias: { acme/web: web }, projects.tier: { web: standard } }
+    body:
+      action: completed
+      repository: { full_name: acme/web, default_branch: main }
+      workflow_run: { name: Deploy, event: push, head_branch: main, conclusion: timed_out }
+    expect: { status: firing, labels: { severity: P1, project: web } }
+  - name: unknown repository is P2 and says so
+    headers: { X-GitHub-Event: workflow_run }
+    body:
+      action: completed
+      repository: { full_name: other/thing, default_branch: main }
+      workflow_run: { name: CI, event: push, head_branch: main, conclusion: failure }
+    expect: { status: firing, labels: { severity: P2, project: "未登记仓库 other/thing" } }
+  - name: next success resolves
+    headers: { X-GitHub-Event: workflow_run }
+    lookups: { projects.by_alias: { acme/api: api }, projects.tier: { api: critical } }
+    body:
+      action: completed
+      repository: { full_name: acme/api, default_branch: main }
+      workflow_run: { name: CI, event: push, head_branch: main, conclusion: success }
+    expect: { status: resolved, labels: { alertname: CIWorkflowFailed, severity: P0, project: api, workflow: CI } }
+  - name: pull request runs are ignored
+    headers: { X-GitHub-Event: workflow_run }
+    body:
+      action: completed
+      repository: { full_name: acme/api, default_branch: main }
+      workflow_run: { name: CI, event: pull_request, head_branch: main, conclusion: failure }
+    expect: { matched: false }
+  - name: other branches are ignored
+    headers: { X-GitHub-Event: workflow_run }
+    body:
+      action: completed
+      repository: { full_name: acme/api, default_branch: main }
+      workflow_run: { name: CI, event: push, head_branch: feature/x, conclusion: failure }
+    expect: { matched: false }
+  - name: in-progress runs and pings are ignored
+    headers: { X-GitHub-Event: ping }
+    body: { zen: hi }
+    expect: { matched: false }

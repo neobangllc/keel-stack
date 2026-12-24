@@ -3,7 +3,7 @@
 # tests/e2e/docker-compose.yml and a locally built relay image (KEEL_STACK_RELAY_IMAGE).
 # Needs Docker; run by CI (job hub-e2e). Follows the manual steps of generated/hub/RUNNING.md with
 # curl (reload, test alerts per severity, digest flush): the CLI never connects to anything.
-# P0 (pulled metric), P1 (Sentry event), resolved, P2 digest and the verify drill must reach the sink.
+# P0 (pulled metric), P1 (Sentry event), P1 (GitHub CI failure) and its resolve, resolved, P2 digest and the verify drill must reach the sink.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE="${KEEL_STACK_RELAY_IMAGE:-keel-stack-relay:e2e}"
@@ -20,12 +20,14 @@ cp "$ROOT/tests/e2e/docker-compose.yml" "$WORK/docker-compose.yml"
 cp "$ROOT/examples/notification-hub/demo/.env.example" "$WORK/.env.example"
 sed -i "s#\.\./\.\./\.\./\.keel-stack#$ROOT/.keel-stack#" "$WORK/stack.yml"
 TOKEN="$(python3 -c 'import secrets;print(secrets.token_hex(16))')"
+GH_SECRET="$(python3 -c 'import secrets;print(secrets.token_hex(16))')"
 cat > "$WORK/.env" <<ENV
 ALERT_RELAY_WEBHOOK_TOKEN=$TOKEN
 ALERT_WEBHOOK_P0_PROD=http://host.docker.internal:$PORT/p0
 ALERT_WEBHOOK_P1_OPS=http://host.docker.internal:$PORT/p1
 ALERT_WEBHOOK_P2_DIGEST=http://host.docker.internal:$PORT/p2
 KEEL_STACK_RELAY_IMAGE=$IMAGE
+GITHUB_WEBHOOK_SECRET=$GH_SECRET
 ENV
 python3 "$ROOT/tests/hub_sink.py" "$PORT" "$SINK_LOG" & SINK_PID=$!
 cd "$WORK"
@@ -75,6 +77,24 @@ PY
   echo "  [FAIL] no card '$2' on $1 within $3s"; docker compose --env-file .env logs alert-relay | tail -n 40; return 1
 }
 wait_for /p1 "[P1] [demo-app] SentryIssue" 90
+# GitHub workflow_run webhook, signed like GitHub does (X-Hub-Signature-256): failure on main -> P1, success -> resolved
+gh_post() {  # gh_post <conclusion> <event> [signature override] -> HTTP status
+  local body sig
+  body=$(printf '{"action":"completed","repository":{"full_name":"demo-org/demo-app","default_branch":"main"},"workflow_run":{"name":"CI","event":"%s","head_branch":"main","conclusion":"%s","run_number":7,"head_sha":"abc1234","html_url":"https://github.com/demo-org/demo-app/actions/runs/7","actor":{"login":"dev"}}}' "$2" "$1")
+  sig=$(printf '%s' "$body" | GH_SECRET="$GH_SECRET" python3 -c 'import hashlib,hmac,os,sys; print(hmac.new(os.environ["GH_SECRET"].encode(), sys.stdin.buffer.read(), hashlib.sha256).hexdigest())')
+  sig="${3:-$sig}"
+  curl -sS -o /dev/null -w '%{http_code}' -H "X-GitHub-Event: workflow_run" -H "X-Hub-Signature-256: sha256=$sig" -H "Content-Type: application/json" \
+    --data-binary "$body" "http://127.0.0.1:9095/ingest/github?token=$TOKEN"
+}
+code=$(gh_post failure push 0000)
+[ "$code" = 401 ] && echo "  [PASS] /ingest/github rejects a bad signature" || { echo "  [FAIL] bad GitHub signature -> $code"; exit 1; }
+code=$(gh_post failure pull_request)
+[ "$code" = 202 ] && echo "  [PASS] pull request CI failure ignored" || { echo "  [FAIL] pull request run -> $code"; exit 1; }
+code=$(gh_post failure push)
+[ "$code" = 200 ] || { echo "  [FAIL] signed workflow_run failure -> $code"; exit 1; }
+wait_for /p1 "[P1] [demo-app] CIWorkflowFailed" 90
+gh_post success push >/dev/null
+wait_for /p1 "[RESOLVED] [demo-app] CIWorkflowFailed" 120
 wait_for /p0 "[P0] [supabase-demo] SupabaseDiskUsageHigh" 150
 curl -fsS -X PUT -H "$A" --data-binary @generated/hub/demo/supabase-demo.normal.prom http://127.0.0.1:9095/demo/metrics/supabase-demo
 wait_for /p0 "[RESOLVED] [supabase-demo] SupabaseDiskUsageHigh" 150
