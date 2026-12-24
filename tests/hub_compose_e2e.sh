@@ -60,7 +60,10 @@ curl -fsS -X PUT -H "$A" --data-binary @generated/hub/demo/supabase-demo.normal.
 wait_for /p0 "[RESOLVED] [supabase-demo] SupabaseDiskUsageHigh" 150
 curl -fsS -H "$A" -H "Sentry-Hook-Resource: issue" -H "Content-Type: application/json" \
   -d '{"action":"created","data":{"issue":{"id":"102","title":"Deprecated API","level":"warning","project":{"slug":"demo-backend"}}}}' http://127.0.0.1:9095/ingest/sentry
-sleep 20
+# P2 reaches the relay after the P2 route's group_wait (30s); wait until it is buffered, then flush.
+for i in $(seq 1 30); do
+  curl -fsS -H "$A" http://127.0.0.1:9095/digest | grep -q '"issue_id": "102"' && break; sleep 3
+done
 "$KS" digest flush >/dev/null
 wait_for /p2 "[P2 汇总]" 30
 "$KS" verify --yes --flush-digest
