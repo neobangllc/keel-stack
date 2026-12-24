@@ -15,6 +15,7 @@ bash -n bin/keel-stack
 bash -n install.sh
 bash -n tests/run.sh
 bash -n tests/install_upstream_tools.sh
+bash -n tests/hub_compose_e2e.sh
 echo "  [PASS] bash -n on bin/keel-stack, install.sh, tests/run.sh, tests/install_upstream_tools.sh"
 
 # 2. Run main Python test suite (schema, multi-provider rendering, real docker compose config,

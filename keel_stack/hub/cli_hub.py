@@ -74,7 +74,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         return 0
     print(f"built {out} (target {hub.target}): {len(diff['created'])} created, {len(diff['updated'])} updated, {len(diff['removed'])} removed, {len(diff['unchanged'])} unchanged")
     print(f"  projects: {len(hub.projects)}  resources: {len(hub.resources)}  event mappings: {len(hub.mappings)}  routes: {', '.join(hub.routes)}")
-    print(f"  next: keel-stack deploy --config {args.config}        (dry-run; add --yes to start)")
+    print(f"  next: run the components with these files ({out / 'RUNNING.md'}; reference setups: docs/notification-hub-run.md)")
     return 0
 
 
@@ -89,7 +89,10 @@ def cmd_deploy(args: argparse.Namespace) -> int:
             print(f"error: {e}", file=sys.stderr)
         return 1
     out = out_dir_for(cfg_path)
-    if not (out / "docker-compose.yml").is_file():
+    target = TARGETS[hub.target]
+    if not target.uploads:
+        return target.deploy(hub, out, bool(args.yes))
+    if not (out / "relay/config.json").is_file():
         print(f"error: {out} is empty; run `keel-stack build` first", file=sys.stderr)
         return 1
     if sync_to_disk(build_files(raw, cfg_path.parent)[1], out, check_only=True)["updated"]:
@@ -423,7 +426,7 @@ def register(sub: Any) -> None:
     p.add_argument("--check", action="store_true", help="Exit 1 if the output is out of date (CI)")
     p.set_defaults(func=cmd_build)
 
-    p = sub.add_parser("deploy", help="Notification hub: start the generated stack (compose) or upload rules + Alertmanager config (grafana-cloud). Dry-run unless --yes")
+    p = sub.add_parser("deploy", help="Notification hub, grafana-cloud target: upload rules + Alertmanager config (dry-run unless --yes). keel-stack does not start containers")
     p.add_argument("--config", default="stack.yml", help="Path to stack.yml")
     p.add_argument("--yes", action="store_true", help="Actually start / upload")
     p.set_defaults(func=cmd_deploy)

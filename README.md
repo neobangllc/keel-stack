@@ -6,10 +6,12 @@
 
 > **New in v0.5.0: alert notification hub** for small teams (Feishu first). It covers numeric checks (disk, quota, probes, certificates, heartbeats) and provider events (Sentry, Stripe, notification emails). Everything is graded P0/P1/P2 and delivered to Feishu, Slack, Telegram or Discord.
 > - Shortest path: [10-minute local demo (中文)](docs/notification-hub-quickstart.md#2-10-分钟本地演示不需要任何服务商账号), which needs no provider account.
-> - Docs: [quickstart and stack.yml field reference](docs/notification-hub-quickstart.md) · [design, decisions, interfaces](docs/notification-hub.md) · [example](examples/notification-hub/README.md).
+> - Docs: [quickstart and stack.yml field reference](docs/notification-hub-quickstart.md) · [how to run it (Compose, Dokploy, existing Prometheus, Kubernetes)](docs/notification-hub-run.md) · [design, decisions, interfaces](docs/notification-hub.md) · [example](examples/notification-hub/README.md).
 >
 > ```bash
-> keel-stack build && keel-stack deploy --yes && keel-stack verify --yes
+> keel-stack build                                   # native configs only -> generated/hub/
+> docker compose --env-file .env up -d               # with docs/run/docker-compose.yml (or Dokploy / your Prometheus / Kubernetes)
+> keel-stack verify --yes
 > ```
 
 
@@ -164,5 +166,6 @@ SaaS Apps ──OTLP──► [Caddy TLS+Auth] ──► OTel Collector (memory_
 - [Operations, Backup & Runbooks](docs/operations.md)
 - [Service Health Contract (`health.yml`)](docs/health-contract.md)
 - [Notification hub quickstart (中文)](docs/notification-hub-quickstart.md)
+- [Running the notification hub (中文)](docs/notification-hub-run.md)
 - [Notification hub design, decisions and interfaces (中文)](docs/notification-hub.md)
 - [Examples](examples/full-oss.stack.yml) · [Changelog](CHANGELOG.md) · [License](LICENSE)

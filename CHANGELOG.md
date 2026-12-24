@@ -2,6 +2,44 @@
 
 All notable changes to `keel-stack` are documented in this file.
 
+## [0.6.0] - 2026-12-24
+
+**Breaking: keel-stack no longer runs the notification hub's containers.** `keel-stack build` now generates only the native config of each component. You run the components yourself, and [`docs/notification-hub-run.md`](docs/notification-hub-run.md) gives reference setups for:
+- Docker Compose (a copyable reference file, not generated);
+- Dokploy;
+- an existing Prometheus/Alertmanager (merge rules and routes only);
+- Kubernetes.
+
+Changes:
+- `keel-stack build` writes `prometheus/` (with `rules/`), `alertmanager/`, `blackbox/`, `json_exporter/`, `relay/config.json`, `.env.example` and a new `RUNNING.md`. `RUNNING.md` lists the pinned images, mounts, addresses and secret files this build expects. **`docker-compose.yml` and `alert-relay-src/` are no longer generated.**
+- **alert-relay is a published image:** `ghcr.io/brizenchi/keel-stack-relay:<version>`, for linux/amd64 and linux/arm64.
+  - The release workflow builds and pushes it on every `v*` tag (`.github/workflows/release-image.yml`, `services/alert-relay/Dockerfile.release`).
+  - The package has the repository's visibility (private), so pulling needs `docker login ghcr.io` with a token that has `read:packages`.
+- **Deploy targets:**
+  - `hub.target: compose` is renamed `self-hosted`. The old value still works, with a warning.
+  - `keel-stack deploy` on a self-hosted hub no longer starts anything. It explains the change, points to the docs and exits 2.
+  - On `grafana-cloud`, `deploy --yes` still uploads the rules and the Alertmanager config, but no longer starts Alloy, the exporters or the relay.
+- **New `hub.endpoints`:** the `host:port` the generated configs use to reach Alertmanager, the relay, blackbox and json_exporter. The defaults match the reference Compose service names.
+- **New `hub.secrets_dir`:** where Prometheus, json_exporter and Alertmanager read secret files. Default `/run/secrets`.
+- Pinned run images live in `keel_stack/hub/images.py`. Tests keep them in lockstep with the reference Compose and the upstream validator versions.
+- **CI:**
+  - promtool / amtool / blackbox_exporter validation is unchanged;
+  - a new `hub-e2e` job builds the relay image and runs the quickstart demo with the reference Compose and a mock channel: P1, P0, resolved, P2 digest and the verify drill.
+
+Fixed:
+- Severity inhibition (P0 hides P1/P2, P1 hides P2) now applies only between pulled metrics. Before, an open P1 Sentry issue suppressed every P2 Sentry issue of the same project, because both shared the same alertname and project. The new CI end-to-end job found this.
+
+Migrating from 0.5.0:
+1. Upgrade keel-stack and run `keel-stack build`. In `stack.yml`, replace `hub.target: compose` with `self-hosted` (optional; it still works with a warning).
+2. Copy [`docs/run/docker-compose.yml`](docs/run/docker-compose.yml) next to `stack.yml`.
+   - If you used provider credentials, add the secrets listed in `generated/hub/RUNNING.md` to its `secrets:` block.
+   - It reads the same `.env` as before.
+3. `docker login ghcr.io`, then `docker compose --env-file .env up -d` (add `--profile json` for Upstash / Resend / json resources). The data volumes have new names, so silences and the P2 buffer start empty once.
+4. Stop the old stack: `docker compose -f generated/hub/docker-compose.yml down`. Run it before `build`, or keep a copy of the old file, because `build` removes it.
+5. Grafana Cloud users: keep running `keel-stack deploy --yes` for the upload, and run Alloy, the exporters and the relay as described in `docs/notification-hub-run.md` §5.
+
+The legacy self-hosted observability stack (`keel-stack sync` / `up` with presets) is unchanged in this release.
+
 ## [0.5.0] - 2026-12-24
 
 keel-stack is now a **small team's alert notification hub**, Feishu first. It follows the Prometheus ecosystem: numeric signals become exporter → Prometheus rules, and provider events go through a thin ingest layer into the Alertmanager API. Everything leaves through Alertmanager → alert-relay → Feishu / Slack / Telegram / Discord, with P0/P1/P2 severities. Start here: [`docs/notification-hub-quickstart.md`](docs/notification-hub-quickstart.md) (10-minute local demo, no provider account). Design, decisions and interfaces: [`docs/notification-hub.md`](docs/notification-hub.md).

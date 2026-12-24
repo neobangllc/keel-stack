@@ -7,7 +7,7 @@ version: 1
 name: acme
 
 hub:
-  target: compose                       # compose (self-hosted, e.g. on Dokploy) | grafana-cloud
+  target: self-hosted                   # self-hosted (your Prometheus + Alertmanager) | grafana-cloud
   public_url: https://hub.acme.dev      # alert-relay as seen from the internet (providers, email Worker)
   timezone: Asia/Shanghai
   routes:

@@ -1,8 +1,9 @@
 """Grafana Cloud target: Grafana Cloud hosts Prometheus (Mimir) and Alertmanager.
 
-Locally only Alloy (scraping, remote_write), the exporters and alert-relay run. The rules
-and the Alertmanager config are the same files as self-hosted; `keel-stack deploy --yes`
-uploads them through the Mimir HTTP API:
+You run Alloy (scraping, remote_write), the exporters and alert-relay yourself
+(docs/notification-hub-run.md); keel-stack does not start them. The rules and the
+Alertmanager config are the same files as self-hosted; `keel-stack deploy --yes` only
+uploads them through the Mimir HTTP API (configuration sync, not a container deploy):
   POST $GRAFANA_CLOUD_PROM_URL/config/v1/rules/<namespace>   (one rule group per request)
   POST $GRAFANA_CLOUD_AM_URL/api/v1/alerts                   (Alertmanager configuration)
 The relay token is put into the uploaded Alertmanager config in memory only; the rendered
@@ -12,23 +13,20 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import pathlib
 import re
-import subprocess
 import urllib.error
 import urllib.request
 from typing import Any
 
 import yaml
 
-from ..render import HEADER, RELAY_PORT, SECRETS_DIR, Rendered, ScrapeJob
-from .base import GUARDRAILS, Target, compose_secrets, dump, exporter_services, relay_service
+from ..render import HEADER, Rendered, ScrapeJob
+from .base import Target
 
 TOKEN_PLACEHOLDER = "__ALERT_RELAY_WEBHOOK_TOKEN__"
 RULES_NAMESPACE = "keel-stack-hub"
 REQUIRED_ENV = ("GRAFANA_CLOUD_PROM_URL", "GRAFANA_CLOUD_PROM_USER", "GRAFANA_CLOUD_AM_URL", "GRAFANA_CLOUD_AM_USER", "GRAFANA_CLOUD_API_KEY")
-EXPORTER_ADDR = {"probe": "blackbox:9115", "json_exporter": "json-exporter:7979"}
 
 
 def _ident(s: str) -> str:
@@ -58,7 +56,7 @@ def alloy_config(hub: Any, common: Rendered) -> str:
     ]
     used_secrets = sorted({j.basic_auth.get("password_secret") for j in common.jobs if j.basic_auth} | {j.bearer_secret for j in common.jobs if j.bearer_secret})
     for sid in used_secrets:
-        out += [f'local.file "{_ident(sid)}" {{', f'  filename  = "{SECRETS_DIR}/{sid}"', "  is_secret = true", "}", ""]
+        out += [f'local.file "{_ident(sid)}" {{', f'  filename  = "{hub.secrets_dir}/{sid}"', "  is_secret = true", "}", ""]
     n = 0
     for job in common.jobs:
         targets = job.targets
@@ -68,7 +66,7 @@ def alloy_config(hub: Any, common: Rendered) -> str:
             params = {k: list(v) for k, v in job.params.items()}
             if job.via:
                 labels["instance"] = t["address"]
-                labels["__address__"] = EXPORTER_ADDR[job.via]
+                labels["__address__"] = hub.endpoints[job.via]
                 params["target"] = [t["address"]]
             else:
                 labels["__address__"] = t["address"]
@@ -96,6 +94,7 @@ def alloy_config(hub: Any, common: Rendered) -> str:
 
 class GrafanaCloudTarget(Target):
     name = "grafana-cloud"
+    uploads = True
 
     def config_errors(self, hub: Any) -> list[str]:
         if not hub.public_url:
@@ -117,36 +116,11 @@ class GrafanaCloudTarget(Target):
     def ingest_alertmanager_url(self, hub: Any) -> str:
         return ""  # the relay reads ALERTMANAGER_URL (set in Compose from GRAFANA_CLOUD_AM_URL)
 
+    def components(self, hub: Any) -> list[tuple[str, str, str]]:
+        return [("Grafana Alloy", "alloy", "alloy/config.alloy -> /etc/alloy/config.alloy; env GRAFANA_CLOUD_PROM_URL, GRAFANA_CLOUD_PROM_USER, GRAFANA_CLOUD_API_KEY")]
+
     def render(self, hub: Any, common: Rendered) -> dict[str, str]:
-        files = {"alloy/config.alloy": alloy_config(hub, common)}
-        secrets = sorted({j.basic_auth.get("password_secret") for j in common.jobs if j.basic_auth} | {j.bearer_secret for j in common.jobs if j.bearer_secret})
-        relay = relay_service(hub, {
-            "ALERTMANAGER_URL": "${GRAFANA_CLOUD_AM_URL:?set GRAFANA_CLOUD_AM_URL}/alertmanager",
-            "ALERTMANAGER_USERNAME": "${GRAFANA_CLOUD_AM_USER:?set GRAFANA_CLOUD_AM_USER}",
-            "ALERTMANAGER_PASSWORD": "${GRAFANA_CLOUD_API_KEY:?set GRAFANA_CLOUD_API_KEY}",
-        })
-        services: dict[str, Any] = {
-            "alloy": {
-                **GUARDRAILS,
-                "image": "grafana/alloy:v1.5.1",
-                "command": ["run", "--server.http.listen-addr=0.0.0.0:12345", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"],
-                "environment": {k: f"${{{k}:?set {k}}}" for k in ("GRAFANA_CLOUD_PROM_URL", "GRAFANA_CLOUD_PROM_USER", "GRAFANA_CLOUD_API_KEY")},
-                "volumes": ["./alloy:/etc/alloy:ro", "alloy-data:/var/lib/alloy/data"],
-                **({"secrets": secrets} if secrets else {}),
-                "ports": ["127.0.0.1:12345:12345"],
-                "mem_limit": "256m",
-                "healthcheck": {"test": ["CMD", "/bin/sh", "-c", "wget -q --spider http://127.0.0.1:12345/-/ready || exit 1"], "interval": "30s", "timeout": "5s", "retries": 3},
-            },
-            **exporter_services(common),
-            "alert-relay": relay,
-        }
-        all_secrets = secrets + [s for svc in services.values() for s in svc.get("secrets", [])]
-        compose = {"name": f"keel-hub-{hub.name}", "services": services, "secrets": compose_secrets(all_secrets, common, hub) if all_secrets else {},
-                   "volumes": {"alloy-data": {}, "relay-state": {}}}
-        if not compose["secrets"]:
-            compose.pop("secrets")
-        files["docker-compose.yml"] = dump(compose, HEADER + "\n# Grafana Cloud target. Upload rules + Alertmanager config and start: keel-stack deploy --yes")
-        return files
+        return {"alloy/config.alloy": alloy_config(hub, common)}
 
     # --- deploy: upload rules and Alertmanager config ---
     def deploy(self, hub: Any, out_dir: pathlib.Path, yes: bool) -> int:
@@ -164,12 +138,12 @@ class GrafanaCloudTarget(Target):
         am = env.env_value("GRAFANA_CLOUD_AM_URL").rstrip("/")
         print(f"plan: upload {len(groups)} rule group(s) to {prom or '$GRAFANA_CLOUD_PROM_URL'}/config/v1/rules/{RULES_NAMESPACE}")
         print(f"plan: upload Alertmanager config to {am or '$GRAFANA_CLOUD_AM_URL'}/api/v1/alerts (relay {hub.public_url})")
-        print(f"plan: start Alloy, exporters and alert-relay with docker compose ({out_dir / 'docker-compose.yml'})")
+        print("note: run Alloy, the exporters and alert-relay yourself (docs/notification-hub-run.md); deploy only uploads configuration")
         if missing:
             print("missing environment variables: " + ", ".join(missing))
             return 0 if not yes else 1
         if not yes:
-            print("dry-run: add --yes to upload and start")
+            print("dry-run: add --yes to upload")
             return 0
         failed = 0
         for g in groups:
@@ -182,15 +156,7 @@ class GrafanaCloudTarget(Target):
         ok = 200 <= code < 300
         failed += 0 if ok else 1
         print(f"  {'✓' if ok else '✗'} Alertmanager config: HTTP {code} {body[:120] if not ok else ''}")
-        if failed:
-            return 1
-        if os.environ.get("KEEL_STACK_SKIP_COMPOSE") == "1":
-            return 0
-        cmd = ["docker", "compose", "-f", str(out_dir / "docker-compose.yml"), "up", "-d", "--build"]
-        if (hub.base_dir / ".env").is_file():
-            cmd[2:2] = ["--env-file", str(hub.base_dir / ".env")]
-        print("$ " + " ".join(cmd))
-        return subprocess.call(cmd)
+        return 1 if failed else 0
 
 
 def _post(url: str, data: bytes, user: str, password: str) -> tuple[int, str]:

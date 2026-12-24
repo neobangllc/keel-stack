@@ -6,10 +6,12 @@
 
 > **v0.5.0 新增：告警通知中枢。** 面向小团队，飞书优先。数值类（磁盘、额度、拨测、证书、心跳）和事件类（Sentry、Stripe、服务商通知邮件）都按 P0/P1/P2 分级，送到飞书、Slack、Telegram 或 Discord。
 > - 最短路径：[10 分钟本地演示](docs/notification-hub-quickstart.md#2-10-分钟本地演示不需要任何服务商账号)，不需要任何服务商账号。
-> - 文档：[上手指南与 stack.yml 字段参考](docs/notification-hub-quickstart.md) · [设计、决定、接口](docs/notification-hub.md) · [示例](examples/notification-hub/README.md)。
+> - 文档：[上手指南与 stack.yml 字段参考](docs/notification-hub-quickstart.md) · [怎么运行（Compose、Dokploy、已有 Prometheus、Kubernetes）](docs/notification-hub-run.md) · [设计、决定、接口](docs/notification-hub.md) · [示例](examples/notification-hub/README.md)。
 >
 > ```bash
-> keel-stack build && keel-stack deploy --yes && keel-stack verify --yes
+> keel-stack build                                   # native configs only -> generated/hub/
+> docker compose --env-file .env up -d               # with docs/run/docker-compose.yml (or Dokploy / your Prometheus / Kubernetes)
+> keel-stack verify --yes
 > ```
 
 
@@ -164,5 +166,6 @@ SaaS 业务 ──OTLP──► [Caddy TLS+鉴权] ──► OTel Collector（me
 - [运维手册、备份恢复与常见 Runbook](docs/operations.md)
 - [服务健康契约（`health.yml`）](docs/health-contract.md)
 - [告警通知中枢：上手指南](docs/notification-hub-quickstart.md)
+- [告警通知中枢：怎么运行](docs/notification-hub-run.md)
 - [告警通知中枢：设计、决定、接口](docs/notification-hub.md)
 - [配置示例](examples/full-oss.stack.yml) · [更新日志](CHANGELOG.md) · [开源协议](LICENSE)

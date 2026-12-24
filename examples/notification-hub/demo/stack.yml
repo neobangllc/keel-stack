@@ -6,7 +6,7 @@ version: 1
 name: demo
 hub:
   demo: true                       # short `for:` durations and 15s scrapes so cards appear within a minute
-  target: compose
+  target: self-hosted
   timezone: Asia/Shanghai
   routes:
     p0_prod:   [{ channel: feishu, webhook: "${ALERT_WEBHOOK_P0_PROD}" }]
