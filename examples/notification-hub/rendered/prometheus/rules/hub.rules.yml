@@ -1,0 +1,120 @@
+# Rendered from ../../../stack.yml (illustrative). Labels every alert carries:
+#   severity  P0 | P1 | P2      (the only severities; relay picks the route from it)
+#   provider  supabase | upstash | blackbox | ...
+#   resource  shared resource name from stack.yml `resources` (when there is one)
+#   project   project name from stack.yml `projects` (when there is one)
+#   signal    metric (this file) | event (ingest layer)
+groups:
+  - name: hub-supabase
+    rules:
+      # Metric names follow node_exporter (node_filesystem_*), which the Supabase
+      # Metrics API exposes; the mountpoint of the database volume is 需核实 ("/data"
+      # assumed). Check with: curl -u service_role:$KEY https://<ref>.supabase.co/customer/v1/privileged/metrics
+      - record: supabase:disk_used:ratio
+        expr: |
+          1 - (
+            node_filesystem_avail_bytes{job="supabase", mountpoint="/data"}
+            /
+            node_filesystem_size_bytes{job="supabase", mountpoint="/data"}
+          )
+      - alert: SupabaseDiskUsageHigh
+        expr: supabase:disk_used:ratio >= 0.95
+        for: 5m
+        labels:
+          severity: P0
+          signal: metric
+        annotations:
+          summary: "Supabase {{ $labels.resource }} disk {{ $value | humanizePercentage }} used"
+          description: "At >= 95 % the database can go read-only. Projects using it: nichepop, shopkit, ledger."
+          runbook_url: https://supabase.com/docs/guides/platform/database-size
+      - alert: SupabaseDiskUsageHigh
+        expr: supabase:disk_used:ratio >= 0.80 and supabase:disk_used:ratio < 0.95
+        for: 15m
+        labels:
+          severity: P1
+          signal: metric
+        annotations:
+          summary: "Supabase {{ $labels.resource }} disk {{ $value | humanizePercentage }} used"
+          description: "Plan a cleanup or a bigger disk today. Projects using it: nichepop, shopkit, ledger."
+          runbook_url: https://supabase.com/docs/guides/platform/database-size
+      - alert: SupabaseMetricsMissing
+        expr: up{job="supabase"} == 0 or absent(up{job="supabase"})
+        for: 15m
+        labels:
+          severity: P1
+          provider: supabase
+          resource: supabase-main
+          signal: metric
+        annotations:
+          summary: "Supabase Metrics API not scraped for 15m (key rotated? project paused?)"
+
+  - name: hub-upstash
+    rules:
+      # Produced by json_exporter module upstash_redis (field names 需核实).
+      - alert: UpstashDiskUsageHigh
+        expr: upstash_redis_disk_usage_bytes / upstash_redis_disk_limit_bytes >= 0.95
+        for: 5m
+        labels: { severity: P0, signal: metric }
+        annotations:
+          summary: "Upstash {{ $labels.resource }} storage {{ $value | humanizePercentage }} of limit"
+      - alert: UpstashDiskUsageHigh
+        expr: upstash_redis_disk_usage_bytes / upstash_redis_disk_limit_bytes >= 0.80 < 0.95
+        for: 15m
+        labels: { severity: P1, signal: metric }
+        annotations:
+          summary: "Upstash {{ $labels.resource }} storage {{ $value | humanizePercentage }} of limit"
+
+  - name: hub-probes
+    rules:
+      - alert: ProbeDown
+        expr: probe_success{job="blackbox/http", tier="critical"} == 0
+        for: 3m
+        labels: { severity: P0, provider: blackbox, signal: metric }
+        annotations:
+          summary: "{{ $labels.project }}: {{ $labels.instance }} is down"
+      - alert: ProbeDown
+        expr: probe_success{job="blackbox/http", tier!="critical"} == 0
+        for: 5m
+        labels: { severity: P1, provider: blackbox, signal: metric }
+        annotations:
+          summary: "{{ $labels.project }}: {{ $labels.instance }} is down"
+      - alert: ProbeSlow
+        expr: avg_over_time(probe_duration_seconds{job="blackbox/http"}[10m]) > 2
+        for: 10m
+        labels: { severity: P2, provider: blackbox, signal: metric }
+        annotations:
+          summary: "{{ $labels.project }}: {{ $labels.instance }} responds in {{ $value | humanizeDuration }}"
+      - alert: CertificateExpiring
+        expr: (probe_ssl_earliest_cert_expiry{job="blackbox/http"} - time()) / 86400 < 2
+        labels: { severity: P0, provider: blackbox, signal: metric }
+        annotations:
+          summary: "{{ $labels.instance }}: TLS certificate expires in {{ $value | printf \"%.1f\" }} days"
+      - alert: CertificateExpiring
+        expr: (probe_ssl_earliest_cert_expiry{job="blackbox/http"} - time()) / 86400 < 7 >= 2
+        labels: { severity: P1, provider: blackbox, signal: metric }
+        annotations:
+          summary: "{{ $labels.instance }}: TLS certificate expires in {{ $value | printf \"%.1f\" }} days"
+      - alert: CertificateExpiring
+        expr: (probe_ssl_earliest_cert_expiry{job="blackbox/http"} - time()) / 86400 < 14 >= 7
+        labels: { severity: P2, provider: blackbox, signal: metric }
+        annotations:
+          summary: "{{ $labels.instance }}: TLS certificate expires in {{ $value | printf \"%.1f\" }} days"
+
+  - name: hub-heartbeats
+    rules:
+      # alert-relay records the last ping per heartbeat (new endpoint, doc §7.4).
+      - alert: HeartbeatMissed
+        expr: time() - keel_heartbeat_last_seen_timestamp_seconds{heartbeat="nichepop-nightly-export"} > 26 * 3600
+        labels: { severity: P1, project: nichepop, signal: metric }
+        annotations:
+          summary: "{{ $labels.heartbeat }} has not checked in for {{ $value | humanizeDuration }}"
+
+  - name: hub-meta
+    rules:
+      # Always firing. Alertmanager sends it to the relay, which pings an outside
+      # dead-man's switch; if the pings stop, the hub itself is down.
+      - alert: Watchdog
+        expr: vector(1)
+        labels: { severity: P2, signal: meta }
+        annotations:
+          summary: "Hub pipeline heartbeat (always firing)"

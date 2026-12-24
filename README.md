@@ -154,5 +154,5 @@ SaaS Apps ──OTLP──► [Caddy TLS+Auth] ──► OTel Collector (memory_
 - [Integrating with `keel` (keel.yml → health.yml → plan / apply / verify)](docs/keel-integration.md)
 - [Operations, Backup & Runbooks](docs/operations.md)
 - [Service Health Contract (`health.yml`)](docs/health-contract.md)
-- [Capability Framework design draft (中文, not implemented)](docs/capability-framework.md)
+- [Notification hub design draft (中文, not implemented)](docs/notification-hub.md)
 - [Examples](examples/full-oss.stack.yml) · [Changelog](CHANGELOG.md) · [License](LICENSE)

@@ -1,0 +1,16 @@
+{
+  "stack_name": "acme",
+  "routes": {
+    "p0_prod": [{ "channel": "feishu", "webhook_env": "ALERT_WEBHOOK_P0_PROD", "sign_secret_env": "FEISHU_SIGN_SECRET_P0", "mention": ["ou_xxxxxxxx"] }],
+    "p1_ops": [{ "channel": "feishu", "webhook_env": "ALERT_WEBHOOK_P1_OPS" }],
+    "p2_digest": [{ "channel": "feishu", "webhook_env": "ALERT_WEBHOOK_P2_DIGEST" }]
+  },
+  "severity_routes": { "P0": "p0_prod", "P1": "p1_ops", "P2": "p2_digest" },
+  "ingest": {
+    "alertmanager_url": "http://alertmanager:9093",
+    "mappings_dir": "/etc/alert-relay/mappings",
+    "email_token_env": "HUB_EMAIL_INGEST_TOKEN"
+  },
+  "heartbeats": { "nichepop-nightly-export": { "project": "nichepop" } },
+  "deadman": { "enabled": true, "heartbeat_url_env": "HUB_DEADMAN_URL", "interval_seconds": 300 }
+}

@@ -4,7 +4,7 @@ All notable changes to `keel-stack` are documented in this file.
 
 ## [Unreleased]
 
-- **Design draft: capability framework** (`docs/capability-framework.md`, docs only, no behaviour change). Proposes extending keel-stack from service health to configuring a whole SaaS stack of hosted services from one YAML: capability contracts (`docs/capabilities/*.v1.yml` drafts), OTel naming, a plugin interface (describe / plan / apply / connect / check / verify), conformance tests, a support matrix and Infisical as the secrets hub. Sample: `examples/saas-starter/stack.yml`.
+- **Design draft: notification hub** (`docs/notification-hub.md`, docs and sample configs only, no behaviour change). keel-stack is repositioned as a small team's alert notification hub, Feishu first, split the Prometheus way. Numeric signals go exporter → Prometheus rules; provider events (webhooks, notification emails) go through a thin ingest layer driven by per-provider mapping files into the Alertmanager API; everything leaves through Alertmanager → alert-relay → Feishu / Slack / Telegram / Discord, with P0/P1/P2 severities. Sample team config and rendered Prometheus / Alertmanager / exporter configs are in `examples/notification-hub/`; CI validates them with promtool and amtool, and runs a `promtool test rules` case for the Supabase disk rule.
 
 ## [0.4.0] - 2026-12-23
 

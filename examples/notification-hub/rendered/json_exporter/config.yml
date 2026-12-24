@@ -1,0 +1,22 @@
+# Rendered (illustrative). prometheus-community/json_exporter: one module per provider
+# turns a JSON API into metrics. Prometheus passes the URL as ?target=...&module=...
+# Field paths for Upstash are 需核实 against a real response before use.
+modules:
+  upstash_redis:
+    http_client_config:
+      basic_auth:
+        username: ops@acme.dev                         # stack.yml: resources.upstash-cache.credentials.email
+        password_file: /run/secrets/upstash_api_key
+    metrics:
+      - name: upstash_redis_disk_usage_bytes
+        help: Storage used by the database (bytes)
+        path: '{ .disk_usage }'                        # 需核实
+        labels:
+          provider: upstash
+          resource: upstash-cache
+      - name: upstash_redis_disk_limit_bytes
+        help: Storage limit of the plan (bytes)
+        path: '{ .disk_threshold }'                    # 需核实
+        labels:
+          provider: upstash
+          resource: upstash-cache

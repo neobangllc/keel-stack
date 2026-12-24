@@ -1,0 +1,92 @@
+# DRAFT EXAMPLE — notification hub (docs/notification-hub.md).
+# The current keel-stack does NOT read the `hub`, `resources` or `projects`
+# blocks yet. This file is a design sample; `rendered/` shows what
+# `keel-stack sync` would generate from it. Not validated against
+# .keel-stack/schema.json.
+#
+# One file per TEAM, many projects. A resource shared by several projects
+# (one Supabase for 10 projects) is declared once under `resources` and
+# referenced by name. Every credential is a ${VAR} reference; values come
+# from the environment / .env and are passed to containers as Compose
+# secrets, never written into rendered files.
+version: 1
+name: acme                          # team name; becomes Prometheus external label team="acme"
+
+hub:
+  deploy: self-hosted               # self-hosted (Prometheus + Alertmanager on Dokploy) | grafana-cloud (Alloy + relay only)
+  public_url: https://hub.acme.dev  # where providers and the email Worker reach the ingest endpoints
+  # Severity -> exit. P0/P1/P2 are the only severities; every alert carries one.
+  tiers:
+    P0:                             # handle now
+      route: p0_prod
+      mention: [oncall]             # @ the on-call person in the card
+      escalate: betterstack         # optional: also open a Better Stack incident (on-call, phone, ack)
+    P1:                             # handle today
+      route: p1_ops
+    P2:                             # handle this week: one digest per day
+      route: p2_digest
+      digest: { mode: alertmanager, every: 24h }   # alertmanager (no code) | relay (fixed time, see doc §7.3)
+  # Route -> channels. A route may fan out to several channels.
+  routes:
+    p0_prod:   [{ channel: feishu, webhook: "${ALERT_WEBHOOK_P0_PROD}", sign_secret: "${FEISHU_SIGN_SECRET_P0}" }]
+    p1_ops:    [{ channel: feishu, webhook: "${ALERT_WEBHOOK_P1_OPS}" }]
+    p2_digest: [{ channel: feishu, webhook: "${ALERT_WEBHOOK_P2_DIGEST}" }]
+    # Other channels (relay, new in this design):
+    # p0_prod: [{ channel: telegram, bot_token: "${TELEGRAM_BOT_TOKEN}", chat_id: "${TELEGRAM_CHAT_P0}" }]
+    # p1_ops:  [{ channel: slack, webhook: "${SLACK_WEBHOOK_P1}" }]
+    # p1_ops:  [{ channel: discord, webhook: "${DISCORD_WEBHOOK_P1}" }]
+  mentions:
+    oncall: { feishu: "ou_xxxxxxxx", telegram: "@acme_oncall" }   # ids, not secrets
+  email_ingest: cloudflare-worker   # cloudflare-worker | imap | none  (doc §6.4)
+
+# Shared resources, declared once. `pull` = numeric signals scraped by
+# Prometheus; `push` = provider events turned into alerts by the ingest layer;
+# `delivery: native` = the provider already notifies the team's group by itself,
+# so the hub only records that it is covered.
+resources:
+  supabase-main:
+    provider: supabase
+    project_ref: abcdefghijklmnopqrst            # 20-char Supabase project ref
+    credentials: { secret_key: "${SUPABASE_MAIN_SECRET_KEY}" }   # needed only for pull (Metrics API uses Basic auth)
+    pull:
+      disk: { warn: 0.80, critical: 0.95 }       # P1 at >= 80 %, P0 at >= 95 %
+    push: [email]                                # Supabase notification emails (doc §8.2)
+    used_by: [nichepop, shopkit, ledger]
+
+  upstash-cache:
+    provider: upstash
+    database_id: 0f1e2d3c-xxxx
+    credentials: { email: "${UPSTASH_EMAIL}", api_key: "${UPSTASH_API_KEY}" }
+    pull:
+      disk: { warn: 0.80, critical: 0.95 }       # json_exporter module upstash_redis (field names 需核实)
+    used_by: [nichepop, shopkit]
+
+  sentry-acme:
+    provider: sentry
+    push: [webhook]                              # Sentry has no Feishu integration -> through the hub
+    used_by: [nichepop, shopkit, ledger]
+
+  stripe-acme:
+    provider: stripe
+    push: [webhook]                              # invoice.payment_failed, charge.dispute.created ...
+    used_by: [nichepop]
+
+  betterstack-acme:
+    provider: betterstack
+    delivery: native                             # team has Slack? then Better Stack -> Slack natively. Feishu-only teams: set hub.
+    used_by: [nichepop, shopkit, ledger]
+
+projects:
+  nichepop:
+    tier: critical                               # probe failures are P0 for critical projects, P1 otherwise
+    probes:
+      - https://nichepop.com/healthz
+    heartbeats:
+      - { name: nichepop-nightly-export, max_age: 26h }
+    health_sources: [../nichepop/ops/health.yml] # v0.4.0 health.yml still works: probes/heartbeats are read from it
+  shopkit:
+    tier: standard
+    probes: [https://shopkit.acme.dev/healthz]
+  ledger:
+    tier: standard
+    probes: [https://ledger.acme.dev/healthz]
