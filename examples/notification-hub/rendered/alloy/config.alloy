@@ -1,0 +1,76 @@
+// Rendered from ../stack.yml, hub.deploy: grafana-cloud (DRAFT).
+// Grafana Cloud hosts Prometheus (Mimir) and Alertmanager; locally only Alloy,
+// json-exporter and alert-relay run. Rules (prometheus/rules/*.yml) and
+// alertmanager.yml are the same files as self-hosted, uploaded with
+// `mimirtool rules sync` / `mimirtool alertmanager load` (需核实 for the free tier).
+// Alertmanager in Grafana Cloud calls alert-relay, so the relay must be public.
+
+prometheus.remote_write "grafana_cloud" {
+  endpoint {
+    url = sys.env("GRAFANA_CLOUD_PROM_URL")
+    basic_auth {
+      username = sys.env("GRAFANA_CLOUD_PROM_USER")
+      password = sys.env("GRAFANA_CLOUD_PROM_TOKEN")   // access policy token, metrics:write only
+    }
+  }
+  external_labels = { team = "acme" }
+}
+
+// Supabase Metrics API, scraped directly.
+prometheus.scrape "supabase" {
+  job_name        = "supabase"
+  scheme          = "https"
+  metrics_path    = "/customer/v1/privileged/metrics"
+  scrape_interval = "60s"
+  basic_auth {
+    username = "service_role"
+    password = sys.env("SUPABASE_MAIN_SECRET_KEY")
+  }
+  targets = [{
+    "__address__" = "abcdefghijklmnopqrst.supabase.co",
+    "provider"    = "supabase",
+    "resource"    = "supabase-main",
+  }]
+  forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+}
+
+// Probes with Alloy's built-in blackbox exporter (same module file as self-hosted).
+prometheus.exporter.blackbox "projects" {
+  config_file = "/etc/blackbox/blackbox.yml"
+  target {
+    name    = "nichepop"
+    address = "https://nichepop.com/healthz"
+    module  = "http_2xx"
+  }
+  target {
+    name    = "shopkit"
+    address = "https://shopkit.acme.dev/healthz"
+    module  = "http_2xx"
+  }
+  target {
+    name    = "ledger"
+    address = "https://ledger.acme.dev/healthz"
+    module  = "http_2xx"
+  }
+}
+
+prometheus.scrape "blackbox" {
+  job_name   = "blackbox/http"
+  targets    = prometheus.exporter.blackbox.projects.targets
+  forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+}
+
+// json_exporter has no Alloy component: it runs as its own container and is scraped.
+prometheus.scrape "json_upstash" {
+  job_name     = "json/upstash_redis"
+  metrics_path = "/probe"
+  params       = { "module" = ["upstash_redis"], "target" = ["https://api.upstash.com/v2/redis/stats/0f1e2d3c-xxxx"] }
+  targets      = [{ "__address__" = "json-exporter:7979", "provider" = "upstash", "resource" = "upstash-cache" }]
+  forward_to   = [prometheus.remote_write.grafana_cloud.receiver]
+}
+
+prometheus.scrape "relay" {
+  job_name   = "alert-relay"
+  targets    = [{ "__address__" = "alert-relay:9095" }]
+  forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+}

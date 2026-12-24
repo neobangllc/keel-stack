@@ -154,4 +154,5 @@ SaaS 业务 ──OTLP──► [Caddy TLS+鉴权] ──► OTel Collector（me
 - [与 `keel` 对接（keel.yml → health.yml → plan / apply / verify）](docs/keel-integration.md)
 - [运维手册、备份恢复与常见 Runbook](docs/operations.md)
 - [服务健康契约（`health.yml`）](docs/health-contract.md)
+- [告警通知中枢设计草案（尚未实现）](docs/notification-hub.md)
 - [配置示例](examples/full-oss.stack.yml) · [更新日志](CHANGELOG.md) · [开源协议](LICENSE)

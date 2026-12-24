@@ -2,6 +2,10 @@
 
 All notable changes to `keel-stack` are documented in this file.
 
+## [Unreleased]
+
+- **Design draft: notification hub** (`docs/notification-hub.md`, docs and sample configs only, no behaviour change). keel-stack is repositioned as a small team's alert notification hub, Feishu first, split the Prometheus way. Numeric signals go exporter → Prometheus rules; provider events (webhooks, notification emails) go through a thin ingest layer driven by per-provider mapping files into the Alertmanager API; everything leaves through Alertmanager → alert-relay → Feishu / Slack / Telegram / Discord, with P0/P1/P2 severities. Sample team config and rendered Prometheus / Alertmanager / exporter configs are in `examples/notification-hub/`; CI validates them with promtool and amtool, and runs a `promtool test rules` case for the Supabase disk rule.
+
 ## [0.4.0] - 2026-12-23
 
 keel and keel-stack now work as one flow. `keel.yml` is the only file a service team edits:

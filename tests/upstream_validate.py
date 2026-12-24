@@ -12,7 +12,9 @@ images pinned in generated Compose:
   otelcol-contrib validate       otel/otel-collector.yaml
 
 Matrix: every provider combo in tests/test_suite.py, every examples/*.stack.yml,
-and the root stack.yml.
+and the root stack.yml. Also the hand-written sample output in
+examples/notification-hub/rendered/ (design draft, docs/notification-hub.md):
+promtool check config / rules, promtool test rules, amtool, blackbox_exporter.
 
 Tools are looked up via $PROMTOOL / $AMTOOL / $BLACKBOX_EXPORTER / $OTELCOL or
 on PATH (install pinned copies with tests/install_upstream_tools.sh). A missing
@@ -147,6 +149,29 @@ def main() -> int:
                 env = {**os.environ, **{v: "placeholder" for v in env_vars if not os.environ.get(v)}}
                 ok, out = run([tools["otelcol"], "validate", f"--config={oc}"], env)
                 check(f"[{label}] otelcol-contrib validate", ok, out)
+
+    # Static design sample: examples/notification-hub/rendered (not produced by the renderer).
+    hub = REPO_ROOT / "examples" / "notification-hub" / "rendered"
+    if hub.is_dir():
+        label = "examples/notification-hub"
+        if "promtool" in tools:
+            ok, out = run([tools["promtool"], "check", "config", "--syntax-only", str(hub / "prometheus" / "prometheus.yml")])
+            check(f"[{label}] promtool check config", ok, out)
+            for rules in sorted((hub / "prometheus" / "rules").glob("*.rules.yml")):
+                ok, out = run([tools["promtool"], "check", "rules", str(rules)])
+                check(f"[{label}] promtool check rules {rules.name}", ok, out)
+            for tests in sorted((hub / "prometheus" / "rules").glob("*.test.yml")):
+                proc = subprocess.run([tools["promtool"], "test", "rules", tests.name], capture_output=True, text=True, cwd=tests.parent)
+                check(f"[{label}] promtool test rules {tests.name}", proc.returncode == 0, (proc.stdout + proc.stderr).strip())
+        if "amtool" in tools:
+            ok, out = run([tools["amtool"], "check-config", str(hub / "alertmanager" / "alertmanager.yml")])
+            check(f"[{label}] amtool check-config", ok, out)
+        if "blackbox" in tools:
+            ok, out = run([tools["blackbox"], "--config.check", f"--config.file={hub / 'blackbox' / 'blackbox.yml'}"])
+            check(f"[{label}] blackbox_exporter --config.check", ok, out)
+        compose = (hub / "docker-compose.yml").read_text(encoding="utf-8")
+        for repo, tag in re.findall(r"image:\s*['\"]?([^\s:'\"]+):([^\s'\"]+)", compose):
+            image_tags.setdefault(repo, set()).add(tag)
 
     for key, version in versions.items():
         _, binary, repo = TOOLS[key]
