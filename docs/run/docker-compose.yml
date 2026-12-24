@@ -1,0 +1,96 @@
+# Reference Docker Compose for the keel-stack notification hub (docs/notification-hub-run.md §1).
+# keel-stack does NOT generate or run this file; copy it next to your stack.yml and adapt it.
+#
+#   keel-stack build                                    # writes ./generated/hub/
+#   docker login ghcr.io                                # the relay image is private (same visibility as the repo)
+#   docker compose --env-file .env up -d                # add --profile json when you use Upstash / Resend / json resources
+#
+# Images are pinned to the versions keel-stack 0.6.0 validates its generated configs against
+# (keel_stack/hub/images.py). The default hub.endpoints in stack.yml match the service names below.
+x-guardrails: &guardrails
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: 20m, max-file: "3" }
+
+services:
+  prometheus:
+    <<: *guardrails
+    image: prom/prometheus:v2.55.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=2GB
+      - --web.enable-lifecycle
+    volumes:
+      - ./generated/hub/prometheus:/etc/prometheus:ro       # prometheus.yml + rules/
+      - prometheus-data:/prometheus
+    secrets: []                                            # add provider secrets here (see below and generated/hub/RUNNING.md)
+    ports: ["127.0.0.1:9090:9090"]
+    mem_limit: 512m
+    healthcheck: { test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9090/-/ready"], interval: 30s, timeout: 5s, retries: 3 }
+
+  alertmanager:
+    <<: *guardrails
+    image: prom/alertmanager:v0.27.0
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager", "--data.retention=120h"]
+    volumes:
+      - ./generated/hub/alertmanager:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager                    # silences and notification log survive restarts
+    secrets: [relay_token]                                 # Alertmanager authenticates to alert-relay
+    ports: ["127.0.0.1:9093:9093"]
+    mem_limit: 128m
+    healthcheck: { test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9093/-/ready"], interval: 30s, timeout: 5s, retries: 3 }
+
+  blackbox:                                                # projects.*.probes (remove if you have none)
+    <<: *guardrails
+    image: prom/blackbox-exporter:v0.25.0
+    command: ["--config.file=/etc/blackbox/blackbox.yml"]
+    volumes: ["./generated/hub/blackbox:/etc/blackbox:ro"]
+    mem_limit: 64m
+    healthcheck: { test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9115/-/healthy"], interval: 30s, timeout: 5s, retries: 3 }
+
+  json-exporter:                                           # Upstash / Resend / provider: json resources
+    <<: *guardrails
+    profiles: [json]
+    image: prometheuscommunity/json-exporter:v0.7.0
+    command: ["--config.file=/etc/json_exporter/config.yml"]
+    volumes: ["./generated/hub/json_exporter:/etc/json_exporter:ro"]
+    secrets: []                                            # e.g. [upstash_cache_email, upstash_cache_api_key, resend_mail_api_key]
+    mem_limit: 64m
+    healthcheck: { test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:7979/metrics"], interval: 30s, timeout: 5s, retries: 3 }
+
+  alert-relay:
+    <<: *guardrails
+    image: ${KEEL_STACK_RELAY_IMAGE:-ghcr.io/brizenchi/keel-stack-relay:0.6.0}
+    env_file: [.env]                                       # every variable in generated/hub/.env.example
+    volumes:
+      - ./generated/hub/relay/config.json:/etc/alert-relay/config.json:ro
+      - relay-state:/var/lib/alert-relay                   # P2 digest buffer + heartbeats
+    ports: ["9095:9095"]                                   # put TLS (reverse proxy / tunnel) in front; this is hub.public_url
+    extra_hosts: ["host.docker.internal:host-gateway"]     # reach a webhook or test sink on the Docker host
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:9095/healthz',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+secrets:
+  relay_token:
+    environment: ALERT_RELAY_WEBHOOK_TOKEN
+  # One entry per line of "Secret files" in generated/hub/RUNNING.md, then list it under the
+  # service that reads it (Prometheus for supabase_*, json-exporter for upstash_* / resend_*):
+  # supabase_main_secret_key:
+  #   environment: SUPABASE_MAIN_SECRET_KEY
+  # upstash_cache_email:
+  #   environment: UPSTASH_EMAIL
+  # upstash_cache_api_key:
+  #   environment: UPSTASH_API_KEY
+  # resend_mail_api_key:
+  #   environment: RESEND_API_KEY
+
+volumes:
+  prometheus-data: {}
+  alertmanager-data: {}
+  relay-state: {}

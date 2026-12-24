@@ -1,0 +1,67 @@
+name: release-image
+
+# Publishes the alert-relay image for a release:
+#   ghcr.io/brizenchi/keel-stack-relay:<version>  (linux/amd64, linux/arm64)
+# The package inherits the repository's visibility (private): pulling needs `docker login ghcr.io`.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version tag to publish (e.g. 0.6.0)"
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  relay:
+    name: build and push keel-stack-relay
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: v
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then v="${{ inputs.version }}"; else v="${GITHUB_REF_NAME#v}"; fi
+          code=$(python3 -c "import re;print(re.search(r'__version__ = \"([^\"]+)\"', open('keel_stack/__init__.py').read()).group(1))")
+          if [ "$v" != "$code" ]; then echo "tag $v does not match keel_stack.__version__ $code" >&2; exit 1; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: services/alert-relay/Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ steps.v.outputs.version }}
+          tags: |
+            ghcr.io/brizenchi/keel-stack-relay:${{ steps.v.outputs.version }}
+            ghcr.io/brizenchi/keel-stack-relay:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.v.outputs.version }}
+
+      - name: Verify both platforms and smoke-test the pushed image
+        run: |
+          img=ghcr.io/brizenchi/keel-stack-relay:${{ steps.v.outputs.version }}
+          docker buildx imagetools inspect "$img" | tee manifest.txt
+          grep -q "linux/amd64" manifest.txt
+          grep -q "linux/arm64" manifest.txt
+          cid=$(docker run -d -p 127.0.0.1:19095:9095 "$img")
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:19095/healthz && break; sleep 1; done
+          docker rm -f "$cid" >/dev/null

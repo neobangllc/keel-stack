@@ -1,7 +1,8 @@
 # 告警通知中枢（Notification Hub）
 
-> **状态：v0.5.0 已实现。**
+> **状态：v0.5.0 实现，v0.6.0 起 keel-stack 只生成配置、不运行容器。**
 >
+> - 怎么运行生成的配置：[怎么运行（notification-hub-run.md）](notification-hub-run.md)，包括参考 Compose、Dokploy、已有的 Prometheus/Alertmanager、Kubernetes。
 > - 怎么用：[上手指南（notification-hub-quickstart.md）](notification-hub-quickstart.md)。其中有 10 分钟本地演示、真实服务接入、常用操作、排障，以及 `stack.yml` 字段参考。
 > - 示例：[`examples/notification-hub/`](../examples/notification-hub/README.md)。
 > - 本文讲设计、已定的决定（[§17](#17-决定可覆盖)，都可以覆盖）和接口约定（[§18](#18-接口一览)）。
@@ -149,7 +150,7 @@ flowchart LR
 - 每个拉取的资源都有一条 `MetricsSourceDown` 规则：连续 15 分钟采集不到就报 P1；
 - 永远触发的 `Watchdog` 告警经 relay 去 ping 外部的死信开关（dead man's switch）。只要中间任何一环挂了，外部就会报警。
 
-凭据按需提供：只有要拉数值的服务商才需要 token。凭据以 Compose secret 的形式交给容器，生成的文件里不会出现任何凭据值。
+凭据按需提供：只有要拉数值的服务商才需要 token。生成的配置从 `hub.secrets_dir` 下的密钥文件读取凭据，文件由你在运行时提供（比如参考 Compose 里的 Compose secret），生成的文件里不会出现任何凭据值。
 
 ## 6. 事件类：接入层与映射文件
 
@@ -283,41 +284,47 @@ flowchart LR
 
 ## 10. 两种部署，同一套配置
 
-| | `hub.target: compose`（自建，一等支持） | `hub.target: grafana-cloud` |
+keel-stack 只生成配置（v0.6.0 起），用什么方式运行见 [怎么运行](notification-hub-run.md)。
+
+| | `hub.target: self-hosted`（一等支持） | `hub.target: grafana-cloud` |
 |---|---|---|
-| 本地运行什么 | Prometheus、Alertmanager、blackbox、json_exporter、alert-relay | Alloy（抓取后用 remote_write 写入）、blackbox、json_exporter、alert-relay |
-| 规则和路由 | 生成的 `rules/*.yml` 和 `alertmanager.yml` | **相同的文件**，由 `keel-stack deploy --yes` 通过 Mimir HTTP API 上传（每个规则组 POST 到 `/config/v1/rules/keel-stack-hub`，Alertmanager 配置 POST 到 `/api/v1/alerts`；需核实） |
+| 你要运行什么 | Prometheus、Alertmanager、blackbox、json_exporter、alert-relay（也可以合并进已有的 Prometheus 和 Alertmanager） | Alloy（抓取后用 remote_write 写入）、blackbox、json_exporter、alert-relay |
+| 规则和路由 | 生成的 `rules/*.yml` 和 `alertmanager.yml`，由你挂载或合并 | **相同的文件**，由 `keel-stack deploy --yes` 通过 Mimir HTTP API 上传（每个规则组 POST 到 `/config/v1/rules/keel-stack-hub`，Alertmanager 配置 POST 到 `/api/v1/alerts`；需核实）。这一步只同步配置，不启动容器 |
 | relay 的可达性 | 接入端点要能从公网访问 | 必须能从公网访问：Grafana Cloud 的 Alertmanager 要调用 `hub.public_url` |
-| relay token | 以 Compose secret 交给 Alertmanager | 只在上传时写进配置，生成的文件里只有占位符 |
-| 部署 | `keel-stack deploy --yes`（执行 `docker compose up -d --build`） | `keel-stack deploy --yes`（先上传，再启动本地容器） |
+| relay token | Alertmanager 从 `secrets_dir/relay_token` 读取 | 只在上传时写进配置，生成的文件里只有占位符 |
+| `keel-stack deploy` | 只提示去看运行文档（退出码 2） | 上传规则和 Alertmanager 配置 |
 
 两种部署的差别只在部署目标层（`keel_stack/hub/targets/`），规则、路由、映射文件和 relay 配置都相同，测试会检查这一点。
+
+alert-relay 以镜像发布：`ghcr.io/brizenchi/keel-stack-relay:<版本>`（amd64 和 arm64）。release 流程由 CI 构建并推送，镜像可见性和仓库一致（私有），拉取前要先 `docker login ghcr.io`。
 
 ## 11. 命令与生成结果
 
 ```bash
 keel-stack build [--check]      # stack.yml -> generated/hub/（确定性；--check 在 CI 里发现漂移）
-keel-stack deploy [--yes]       # compose: docker compose up；grafana-cloud: 上传规则和 Alertmanager 配置，再启动本地部分
+keel-stack deploy [--yes]       # grafana-cloud: 上传规则和 Alertmanager 配置；self-hosted: 只提示去看运行文档
 keel-stack doctor               # 有 hub: 块时显示中枢报告；--health 仍然是 v0.4 的服务体检
 keel-stack verify [--yes]       # 有 hub: 块时做各级出口演练；--health 仍然是 v0.4 的 verify
 keel-stack silence add|list|expire
 keel-stack digest show|flush
 ```
 
-`generated/hub/` 的内容（gitignore 掉，不要手改）：
+`generated/hub/` 的内容（gitignore 掉，不要手改），只有各组件的原生配置：
 
 | 文件 | 内容 |
 |---|---|
-| `prometheus/prometheus.yml` | 抓取配置（只有 compose 部署有） |
+| `prometheus/prometheus.yml` | 抓取配置（只有 self-hosted 部署有） |
 | `alloy/config.alloy` | 抓取配置（只有 grafana-cloud 部署有） |
 | `prometheus/rules/hub.rules.yml` | 各资源的信号、`MetricsSourceDown`、拨测、证书、心跳、Watchdog |
 | `alertmanager/alertmanager.yml` | 路由、抑制规则、receiver |
 | `blackbox/blackbox.yml`、`json_exporter/config.yml` | exporter 配置（用到时才生成） |
-| `relay/config.json`、`alert-relay-src/` | relay 配置（路由、渠道、汇总、映射、查找表、心跳）；镜像构建上下文 |
+| `relay/config.json` | relay 配置（路由、渠道、汇总、映射、查找表、心跳） |
 | `email-worker/` | Cloudflare Email Worker（`email_ingest` 包含 `cloudflare-worker` 时才生成） |
 | `demo/*.prom` | 演示用的指标样本（有 demo 资源时才生成） |
-| `docker-compose.yml` | 每个服务都有 restart、mem_limit、日志轮转和 healthcheck；凭据用 Compose secret 或环境变量引用 |
-| `.env.example` | 需要设置的所有环境变量名 |
+| `.env.example` | relay 需要的所有环境变量名 |
+| `RUNNING.md` | 本次 build 要用的镜像版本、挂载、地址（`hub.endpoints`）和密钥文件清单 |
+
+v0.6.0 起不再生成 `docker-compose.yml` 和 `alert-relay-src/`。
 
 ## 12. doctor、演练、静默、汇总
 
@@ -352,7 +359,7 @@ keel-stack digest show|flush
 | 渠道 | 很少改 | 实现渠道接口，然后注册（[§18.5](#185-通知渠道-provider)） |
 | 服务商模块和映射文件 | 加服务商时 | **加文件就行**，不改代码 |
 | 分级规则 | 业务变化时 | 改 `stack.yml` 里的阈值，或映射文件里的 `severity_rules` |
-| 项目和资源 | 经常改 | 改 `stack.yml`，然后执行 `build` 和 `deploy --yes` |
+| 项目和资源 | 经常改 | 改 `stack.yml`，执行 `build`，然后让运行中的组件重新加载配置 |
 
 ## 15. 不做什么
 
@@ -368,7 +375,7 @@ keel-stack digest show|flush
 |---|---|
 | `tests/test_channels.py` | 每个注册的渠道都要过：配置检查、触发和恢复两种卡片、超长截断、请求体里没有凭据、回执判断、429 重试 |
 | `tests/test_relay_hub.py` | 接入引擎；每个内置映射文件的 `examples`；relay 的接入、多渠道发送、P2 缓冲（含重启后恢复、手动发送、定时）、心跳、Watchdog、token、弃用的 Sentry 路径 |
-| `tests/test_hub.py` | build 的确定性、生成文件里没有凭据、Compose 底线；配置校验；数值来源、事件来源、邮件来源（HTTP、RFC 822、IMAP、用 node 跑生成的 Worker）、告警引擎 API（演练和静默）、部署目标（共用文件相同、Grafana Cloud 上传到模拟的 Mimir）的一致性测试；核心代码里不出现服务商、渠道、部署目标名字的分支 |
+| `tests/test_hub.py` | build 的确定性、生成文件里没有凭据、只生成原生配置；参考 Compose 满足底线、镜像版本一致；配置校验；数值来源、事件来源、邮件来源（HTTP、RFC 822、IMAP、用 node 跑生成的 Worker）、告警引擎 API（演练和静默）、部署目标（共用文件相同、Grafana Cloud 上传到模拟的 Mimir）的一致性测试；核心代码里不出现服务商、渠道、部署目标名字的分支 |
 | `tests/upstream_validate.py` | 用两种部署目标构建示例，再用 promtool、amtool、blackbox_exporter 校验生成结果；为每个服务商模块生成 promtool 单元测试，验证 P0/P1/P2 阈值按声明触发 |
 
 ## 17. 决定（可覆盖）
@@ -388,7 +395,7 @@ keel-stack digest show|flush
 | 9 | "#112" 是什么 | 是 bot 内部的事项编号，需求是 relay 支持 Slack、Telegram、Discord（加上已有的飞书） | — |
 | 10 | Sentry 走哪条路 | 新配置默认走 `/ingest/sentry`，经过 Alertmanager。旧的 `/webhook/sentry` 保留到下一个小版本，并打弃用日志 | — |
 | 11 | `plan` / `apply` | 冻结：保留为可选的接线助手，不再增加服务商 | — |
-| 12 | 部署方式 | 自建是一等支持。Grafana Cloud 也已实现并支持自动上传，但上传接口还需要在真实 stack 上核实 | `hub.target` |
+| 12 | 部署方式 | 自建是一等支持。Grafana Cloud 也已实现并支持自动上传，但上传接口还需要在真实 stack 上核实。**v0.6.0 起 keel-stack 不再生成 Compose，也不启动任何容器**；relay 以 `ghcr.io/brizenchi/keel-stack-relay` 镜像发布 | `hub.target`；运行方式见 [怎么运行](notification-hub-run.md) |
 | 13 | Email Worker 代码 | 由 keel-stack 生成和维护 | — |
 | 14 | 项目以哪里为准 | 以团队 `stack.yml` 的 `projects` 为准。`health_sources` 自动发现是可选的补充，会读取 tier | `hub.discover_projects: false` |
 
@@ -407,7 +414,7 @@ keel-stack digest show|flush
     - `pull.signals.<信号>`：`alertname`、`expr`（用 `%(sel)s` 作为选择器占位符）、`direction`、`levels: {P0|P1|P2: 阈值}`、`for`、`summary`、`runbook_url`；
     - `demo_samples` 或 `test_samples`：每一级的示例指标。
 - **内置：** `supabase`、`upstash`、`resend`、`json`（通用）、`blackbox`。
-- **怎么新增：** 能用 JSON API 或现成接口的，**加一个文件**就行，放进 `hub.providers_dir`，或者提交到 `keel_stack/hub/providers/`。需要自己写 exporter 的，exporter 要输出 Prometheus 格式；模块里用 `kind: prometheus` 指向它，再在 Compose 里加上这个服务。
+- **怎么新增：** 能用 JSON API 或现成接口的，**加一个文件**就行，放进 `hub.providers_dir`，或者提交到 `keel_stack/hub/providers/`。需要自己写 exporter 的，exporter 要输出 Prometheus 格式；模块里用 `kind: prometheus` 指向它，并在你的运行环境里把这个 exporter 跑起来。
 - **要过的测试：**
   - `tests/test_hub.py` 第 3 部分：信号格式正确，样本覆盖了表达式里用到的所有指标；
   - `tests/upstream_validate.py`：根据样本生成 promtool 单元测试，每一级的样本必须触发声明了这一级的所有信号，正常样本什么都不触发。
@@ -478,13 +485,14 @@ keel-stack digest show|flush
   - `relay_endpoint(hub)`：Alertmanager 怎么访问 relay；
   - `ingest_alertmanager_url(hub)`：relay 把接入的告警发到哪里；
   - `api(hub, env)`：doctor、verify、silence 访问哪些 API；
-  - `render(hub, common)`：只生成这个目标特有的文件（抓取配置、Compose、说明）；
-  - `deploy(hub, out_dir, yes)`。
+  - `components(hub)`：要运行的抓取或评估组件（写进 `RUNNING.md`）；
+  - `render(hub, common)`：只生成这个目标特有的文件（抓取配置）；
+  - `deploy(hub, out_dir, yes)`：只能同步配置（`uploads = True` 的目标），不能启动容器。
 
   规则、Alertmanager 配置、relay 配置和映射文件由共用层生成，部署目标不能改。
-- **内置：** `compose`（自建）、`grafana-cloud`。
+- **内置：** `self-hosted`、`grafana-cloud`。
 - **怎么新增：** 写一个子类，在 `keel_stack/hub/targets/__init__.py` 里调用 `register_target()`。
-- **要过的测试：** `tests/test_hub.py` 第 7 部分：每个部署目标都能构建；每个 Compose 服务都满足底线；所有目标的规则、relay 配置、Alertmanager 路由和抑制规则都相同；`deploy` 的 dry-run 不发出任何请求；上传类目标要用模拟服务验证，并且凭据只在内存里用。
+- **要过的测试：** `tests/test_hub.py` 第 7 部分：每个部署目标都能构建，且只生成原生配置（没有 Compose，没有 relay 源码）；所有目标的规则、relay 配置、Alertmanager 路由和抑制规则都相同；`deploy` 的 dry-run 不发出任何请求；上传类目标要用模拟服务验证，并且凭据只在内存里用。
 
 ## 19. 需核实
 

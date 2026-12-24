@@ -1533,10 +1533,12 @@
       "properties": {
         "target": {
           "enum": [
-            "compose",
-            "grafana-cloud"
+            "self-hosted",
+            "grafana-cloud",
+            "compose"
           ],
-          "default": "compose"
+          "default": "self-hosted",
+          "description": "self-hosted (your Prometheus + Alertmanager) | grafana-cloud. `compose` is a deprecated alias of self-hosted (v0.6.0)"
         },
         "public_url": {
           "type": "string",
@@ -1919,6 +1921,29 @@
         "discover_projects": {
           "type": "boolean",
           "description": "Add projects found through health_sources (default true)"
+        },
+        "endpoints": {
+          "type": "object",
+          "description": "host:port the generated configs use to reach each component (defaults match docs/run/docker-compose.yml)",
+          "properties": {
+            "alertmanager": {
+              "type": "string"
+            },
+            "relay": {
+              "type": "string"
+            },
+            "probe": {
+              "type": "string"
+            },
+            "json_exporter": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "secrets_dir": {
+          "type": "string",
+          "description": "Directory where Prometheus / json_exporter / Alertmanager read secret files (default /run/secrets)"
         }
       },
       "additionalProperties": false

@@ -56,3 +56,26 @@ jobs:
           docker rm -f "$cid" >/dev/null
           echo "webhook status: $code"
           test "$code" = "502"
+
+  hub-e2e:
+    name: hub e2e (reference compose + relay image)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: python3 -m pip install --upgrade pyyaml jsonschema
+
+      - name: Build the relay image (same Dockerfile as the release)
+        run: docker build -f services/alert-relay/Dockerfile.release --build-arg VERSION=ci -t keel-stack-relay:e2e .
+
+      - name: Quickstart demo with docs/run/docker-compose.yml
+        env:
+          KEEL_STACK_RELAY_IMAGE: keel-stack-relay:e2e
+        run: bash tests/hub_compose_e2e.sh

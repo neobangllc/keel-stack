@@ -105,9 +105,10 @@ def section_build() -> None:
         check(f"{label}: builds without errors", not hub.errors and bool(files), str(hub.errors))
         hub2, files2 = build_files(raw, path.parent)
         check(f"{label}: deterministic", files == files2)
-        for need in ("prometheus/prometheus.yml", "prometheus/rules/hub.rules.yml", "alertmanager/alertmanager.yml", "relay/config.json", "docker-compose.yml",
-                     "alert-relay-src/app.py", "alert-relay-src/keel_notify.py", "alert-relay-src/keel_ingest.py", ".env.example"):
+        for need in ("prometheus/prometheus.yml", "prometheus/rules/hub.rules.yml", "alertmanager/alertmanager.yml", "relay/config.json", ".env.example", "RUNNING.md"):
             check(f"{label}: renders {need}", need in files)
+        check(f"{label}: no Compose file or relay build context (keel-stack does not run containers)",
+              not any(f.endswith(("docker-compose.yml", "compose.yml")) or f.startswith("alert-relay-src/") for f in files), str(sorted(files)))
         # no credential values: set sentinels in the environment and make sure none leaks
         sentinels = {v: f"SENTINEL-{i}-secret" for i, v in enumerate(hub.env_vars())}
         old = {k: os.environ.get(k) for k in sentinels}
@@ -122,10 +123,6 @@ def section_build() -> None:
                     os.environ[k] = v
         leaked = [f for f, txt in files3.items() if "SENTINEL-" in txt]
         check(f"{label}: no credential value in any rendered file", not leaked, str(leaked))
-        compose = yaml.safe_load(files["docker-compose.yml"])
-        for name, svc in compose["services"].items():
-            ok = svc.get("restart") == "unless-stopped" and svc.get("mem_limit") and svc.get("healthcheck") and (svc.get("logging") or {}).get("options", {}).get("max-file") == "3"
-            check(f"{label}: compose {name} has restart / mem_limit / logging / healthcheck", bool(ok))
     hub, files = build_files(raw_of(TEAM), TEAM.parent)
     relay = json.loads(files["relay/config.json"])
     check("team: P0 fans out to feishu + telegram with mentions", [e["channel"] for e in relay["routes"]["p0_prod"]] == ["feishu", "telegram"]
@@ -151,17 +148,46 @@ def section_build() -> None:
     shutil.copy(DEMO, pathlib.Path(td) / "stack.yml")
     cfg = str(pathlib.Path(td) / "stack.yml")
     ns = types.SimpleNamespace(config=cfg, out=None, check=False)
-    check("cli build writes generated/hub", cli_hub.cmd_build(ns) == 0 and (pathlib.Path(td) / "generated/hub/docker-compose.yml").is_file())
+    check("cli build writes generated/hub", cli_hub.cmd_build(ns) == 0 and (pathlib.Path(td) / "generated/hub/relay/config.json").is_file())
     ns.check = True
     check("cli build --check: up to date", cli_hub.cmd_build(ns) == 0)
     (pathlib.Path(td) / "generated/hub/relay/config.json").write_text("{}")
     check("cli build --check: drift -> 1", cli_hub.cmd_build(ns) == 1)
+    ns.check = False
+    cli_hub.cmd_build(ns)
+    dep = cli_hub.cmd_deploy(types.SimpleNamespace(config=cfg, yes=True))
+    check("deploy on a self-hosted hub explains that keel-stack no longer starts containers (exit 2)", dep == 2)
+    raw = raw_of(DEMO)
+    raw["hub"]["target"] = "compose"
+    h = load_hub(raw, DEMO.parent)
+    check("hub.target: compose -> self-hosted with a migration warning", h.target == "self-hosted" and any("docs/notification-hub-run.md" in w for w in h.warnings))
+    raw = raw_of(DEMO)
+    raw["hub"]["endpoints"] = {"alertmanager": "am.internal:9093", "relay": "relay.internal:9095"}
+    raw["hub"]["secrets_dir"] = "/etc/hub-secrets"
+    _, f2 = build_files(raw, DEMO.parent)
+    check("hub.endpoints / secrets_dir flow into the generated configs", "am.internal:9093" in f2["prometheus/prometheus.yml"] and "relay.internal:9095" in f2["alertmanager/alertmanager.yml"]
+          and "/etc/hub-secrets/relay_token" in f2["alertmanager/alertmanager.yml"] and json.loads(f2["relay/config.json"])["ingest"]["alertmanager_url"] == "http://am.internal:9093")
+
+    # reference Compose in the docs (not generated): guardrails, pinned images, works with the build output
+    from keel_stack.hub.images import IMAGES
+
+    ref = REPO_ROOT / "docs" / "run" / "docker-compose.yml"
+    compose = yaml.safe_load(ref.read_text(encoding="utf-8"))
+    for name, svc in compose["services"].items():
+        ok = svc.get("restart") == "unless-stopped" and svc.get("mem_limit") and svc.get("healthcheck") and (svc.get("logging") or {}).get("options", {}).get("max-file") == "3"
+        check(f"docs compose: {name} has restart / mem_limit / logging / healthcheck", bool(ok))
+    ref_images = {svc["image"].replace("${KEEL_STACK_RELAY_IMAGE:-", "").rstrip("}") for svc in compose["services"].values()}
+    want = {v for k, v in IMAGES.items() if k != "alloy"}
+    check("docs compose pins exactly the images in keel_stack/hub/images.py", ref_images == want, f"{sorted(ref_images)} vs {sorted(want)}")
+    tools = (REPO_ROOT / "tests" / "install_upstream_tools.sh").read_text()
+    for key, var in (("prometheus", "PROMETHEUS_VERSION"), ("alertmanager", "ALERTMANAGER_VERSION"), ("blackbox", "BLACKBOX_VERSION")):
+        m = re.search(rf'{var}="([^"]+)"', tools)
+        check(f"images.py {key} matches tests/install_upstream_tools.sh", bool(m) and IMAGES[key].endswith(":v" + m.group(1)))
     if shutil.which("docker"):
-        ns.check = False
-        cli_hub.cmd_build(ns)
-        env = {**os.environ, "ALERT_RELAY_WEBHOOK_TOKEN": "t"}
-        proc = subprocess.run(["docker", "compose", "-f", str(pathlib.Path(td) / "generated/hub/docker-compose.yml"), "config", "--quiet"], capture_output=True, text=True, env=env)
-        check("generated compose passes `docker compose config`", proc.returncode == 0, proc.stderr[:400])
+        (pathlib.Path(td) / ".env").write_text("ALERT_RELAY_WEBHOOK_TOKEN=t\n")
+        shutil.copy(ref, pathlib.Path(td) / "docker-compose.yml")
+        proc = subprocess.run(["docker", "compose", "--env-file", ".env", "--profile", "json", "config", "--quiet"], capture_output=True, text=True, cwd=td)
+        check("docs compose passes `docker compose config` next to a built stack", proc.returncode == 0, proc.stderr[:400])
 
 
 def section_validation() -> None:
@@ -375,7 +401,7 @@ def section_engine() -> None:
 
 
 def section_targets() -> None:
-    print("\n[7] deploy target conformance (compose, grafana-cloud)")
+    print("\n[7] deploy target conformance (self-hosted, grafana-cloud)")
     raw = raw_of(TEAM)
     outs = {}
     for name in sorted(TARGETS):
@@ -384,11 +410,9 @@ def section_targets() -> None:
         hub, files = build_files(r, TEAM.parent)
         check(f"{name}: builds", not hub.errors, str(hub.errors))
         outs[name] = files
-        compose = yaml.safe_load(files["docker-compose.yml"])
-        check(f"{name}: compose runs alert-relay", "alert-relay" in compose["services"])
-        for svc, spec in compose["services"].items():
-            check(f"{name}: {svc} keeps the guardrails", spec.get("restart") == "unless-stopped" and bool(spec.get("mem_limit")) and bool(spec.get("healthcheck")))
-    a, b = outs["compose"], outs["grafana-cloud"]
+        check(f"{name}: renders configs only (no Compose, no relay sources)", not any("compose" in f or f.startswith("alert-relay-src/") for f in files))
+        check(f"{name}: RUNNING.md names the pinned images", "keel-stack-relay:" in files["RUNNING.md"])
+    a, b = outs["self-hosted"], outs["grafana-cloud"]
     check("targets share the same rules", a["prometheus/rules/hub.rules.yml"] == b["prometheus/rules/hub.rules.yml"])
     ra, rb = json.loads(a["relay/config.json"]), json.loads(b["relay/config.json"])
     ra["ingest"].pop("alertmanager_url"), rb["ingest"].pop("alertmanager_url")
@@ -407,11 +431,10 @@ def section_targets() -> None:
     r["hub"]["mappings"] = [str(TEAM.parent / "mappings" / "acme-billing.webhook.yml")]
     (td / "stack.yml").write_text(yaml.safe_dump(r), encoding="utf-8")
     env = {"GRAFANA_CLOUD_PROM_URL": f"{mimir.url}/api/prom", "GRAFANA_CLOUD_PROM_USER": "123", "GRAFANA_CLOUD_AM_URL": mimir.url, "GRAFANA_CLOUD_AM_USER": "456",
-           "GRAFANA_CLOUD_API_KEY": "glc_key", "ALERT_RELAY_WEBHOOK_TOKEN": "relay-secret", "KEEL_STACK_SKIP_COMPOSE": "1"}
+           "GRAFANA_CLOUD_API_KEY": "glc_key", "ALERT_RELAY_WEBHOOK_TOKEN": "relay-secret"}
     old = {k: os.environ.get(k) for k in env}
     try:
         cli_hub.cmd_build(types.SimpleNamespace(config=str(td / "stack.yml"), out=None, check=False))
-        os.environ.update({"KEEL_STACK_SKIP_COMPOSE": "1"})
         code_dry = cli_hub.cmd_deploy(types.SimpleNamespace(config=str(td / "stack.yml"), yes=False))
         check("grafana-cloud deploy dry-run without credentials: exit 0, nothing sent", code_dry == 0 and not mimir.requests)
         os.environ.update(env)

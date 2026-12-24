@@ -146,6 +146,13 @@ def module_threshold_tests(td: pathlib.Path) -> list[pathlib.Path]:
 def hub_validate(tools: dict[str, str], image_tags: dict[str, set[str]]) -> None:
     from keel_stack.hub.build import build_files
 
+    # The pinned images for running hub configs (images.py, also used by docs/run/docker-compose.yml)
+    # must match the validator versions.
+    from keel_stack.hub.images import IMAGES
+
+    for ref in IMAGES.values():
+        repo, _, tag = ref.rpartition(":")
+        image_tags.setdefault(repo, set()).add(tag)
     examples = [
         ("notification-hub/demo", REPO_ROOT / "examples" / "notification-hub" / "demo" / "stack.yml", None),
         ("notification-hub", REPO_ROOT / "examples" / "notification-hub" / "stack.yml", None),
@@ -159,8 +166,6 @@ def hub_validate(tools: dict[str, str], image_tags: dict[str, set[str]]) -> None
         check(f"[hub {label}] keel-stack build", not hub.errors, "; ".join(hub.errors))
         if hub.errors:
             continue
-        for repo, tag in re.findall(r"image:\s*['\"]?([^\s:'\"]+):([^\s'\"]+)", files["docker-compose.yml"]):
-            image_tags.setdefault(repo, set()).add(tag)
         with tempfile.TemporaryDirectory(prefix="keel-hub-upstream-") as td:
             out = pathlib.Path(td)
             sync_to_disk(files, out, check_only=False)

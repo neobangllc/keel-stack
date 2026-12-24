@@ -31,6 +31,9 @@ DEFAULT_TIERS: dict[str, dict[str, Any]] = {
     "P2": {"route": "p2_digest", "repeat": "24h"},
 }
 DEMO_FOR = "30s"
+# host:port each generated config uses to reach the other components (hub.endpoints overrides);
+# the defaults match the service names of the reference docs/run/docker-compose.yml.
+DEFAULT_ENDPOINTS = {"alertmanager": "alertmanager:9093", "relay": "alert-relay:9095", "probe": "blackbox:9115", "json_exporter": "json-exporter:7979"}
 PROBE_PROVIDER = "blackbox"   # provider module used for projects.*.probes (hub.probe_provider overrides)
 
 
@@ -79,6 +82,8 @@ class Hub:
     probe_module: dict[str, Any]
     probe_signals: dict[str, dict[str, Any]]
     relay_token_env: str = "ALERT_RELAY_WEBHOOK_TOKEN"
+    endpoints: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_ENDPOINTS))
+    secrets_dir: str = "/run/secrets"
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -214,7 +219,11 @@ def load_hub(raw: dict[str, Any], base_dir: pathlib.Path) -> Hub:
 
     from .targets import TARGETS  # registry
 
-    target = str(h.get("target") or "compose")
+    target = str(h.get("target") or "self-hosted")
+    if target == "compose":
+        warnings.append("hub.target: compose is now self-hosted (v0.6.0): keel-stack no longer generates docker-compose.yml or starts "
+                        "containers; see docs/notification-hub-run.md")
+        target = "self-hosted"
     if target not in TARGETS:
         errors.append(f"hub.target: unknown target {target!r} (known: {', '.join(sorted(TARGETS))})")
 
@@ -422,6 +431,15 @@ def load_hub(raw: dict[str, Any], base_dir: pathlib.Path) -> Hub:
     probe_module = modules.get(str(h.get("probe_provider") or PROBE_PROVIDER)) or {}
     probe_signals = _signal_overrides((probe_module.get("pull") or {}).get("signals") or {}, h.get("probe_signals"), "hub.probe_signals", errors, demo)
 
+    endpoints = dict(DEFAULT_ENDPOINTS)
+    for k, v in (h.get("endpoints") or {}).items():
+        if k not in DEFAULT_ENDPOINTS:
+            errors.append(f"hub.endpoints.{k}: unknown (known: {', '.join(sorted(DEFAULT_ENDPOINTS))})")
+        elif not re.match(r"^[A-Za-z0-9_.\-\[\]:]+:\d+$", str(v)):
+            errors.append(f"hub.endpoints.{k}: use host:port")
+        else:
+            endpoints[k] = str(v)
+
     hub = Hub(
         name=str(raw.get("name") or "keel-stack"),
         base_dir=base_dir,
@@ -441,6 +459,8 @@ def load_hub(raw: dict[str, Any], base_dir: pathlib.Path) -> Hub:
         probe_signals=probe_signals,
         errors=errors,
         warnings=warnings,
+        endpoints=endpoints,
+        secrets_dir=str(h.get("secrets_dir") or "/run/secrets").rstrip("/"),
     )
     if target in TARGETS:
         errors.extend(TARGETS[target].config_errors(hub))
