@@ -3,42 +3,15 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
-import shutil
-import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from typing import Any
 
 import yaml
 
 from . import __version__
-from .config import (
-    DEFAULT_ROUTES,
-    LOCAL_LOGS_PROVIDERS,
-    LOCAL_METRICS_PROVIDERS,
-    LOCAL_TRACES_PROVIDERS,
-    REPO_ROOT,
-    SCHEMA_PATH,
-    VALID_PRESETS,
-    collect_imported_rule_files,
-    compute_fingerprint,
-    load_raw_yaml,
-    resolve_config,
-    resolve_env,
-    validate_against_schema,
-    validate_semantics,
-)
-from .notify import build_observability_links, send_reliable
-from .renderers import render_all, sync_to_disk
-
-
-def _config_and_dirs(config_arg: str) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path]:
-    cfg_path = pathlib.Path(config_arg).resolve()
-    base_dir = cfg_path.parent
-    out_dir = base_dir / "generated"
-    return cfg_path, base_dir, out_dir
+from .config import DEFAULT_ROUTES, REMOVED_HINT, load_raw_yaml, resolve_config, resolve_env, validate_against_schema, validate_semantics
+from .notify import send_reliable
 
 
 def _load_validated(config_path: pathlib.Path, strict: bool = False) -> tuple[dict[str, Any], list[str], list[str]]:
@@ -51,427 +24,54 @@ def _load_validated(config_path: pathlib.Path, strict: bool = False) -> tuple[di
     return eff, sem_errs, sem_warns
 
 
-def _check_drift(eff: dict[str, Any], base_dir: pathlib.Path, out_dir: pathlib.Path) -> tuple[bool, dict[str, list[str]]]:
-    files, _ = render_all(eff, base_dir)
-    diff = sync_to_disk(files, out_dir, check_only=True)
-    drifted = bool(diff["created"] or diff["updated"] or diff["removed"])
-    return drifted, diff
+REMOVED_COMMANDS = {
+    "init": "keel-stack init (it wrote a self-hosted stack.yml with presets)",
+    "sync": "keel-stack sync (it rendered the self-hosted stack and docker-compose into generated/)",
+    "up": "keel-stack up (it started the self-hosted stack with docker compose)",
+    "down": "keel-stack down (it stopped the self-hosted stack)",
+    "status": "keel-stack status (it showed the self-hosted stack's presets and containers)",
+}
 
 
-def _compose_cmd_args(eff: dict[str, Any], base_dir: pathlib.Path, out_dir: pathlib.Path) -> list[str]:
-    args = ["docker", "compose", "-f", str(out_dir / "docker-compose.yml")]
-    env_file = base_dir / ".env"
-    if env_file.is_file():
-        args.extend(["--env-file", str(env_file)])
-    for extra in (eff.get("extensions") or {}).get("extra_compose_files") or []:
-        p = (base_dir / str(extra)).resolve() if not pathlib.Path(str(extra)).is_absolute() else pathlib.Path(str(extra))
-        args.extend(["-f", str(p)])
-    return args
-
-
-def _init_stack_yml(presets: list[str], name: str) -> str:
-    presets_yaml = "\n".join(f"  - {p}" for p in presets)
-    lines = [
-        "# yaml-language-server: $schema=.keel-stack/schema.json",
-        "version: 1",
-        f"name: {name}",
-        "",
-        "presets:",
-        presets_yaml,
-        "",
-        "network:",
-        "  bind_address: 127.0.0.1",
-    ]
-    if "secure-ingress" in presets:
-        lines.extend(
-            [
-                "",
-                "ingress:",
-                "  provider: caddy",
-                "  domain: obs.example.com",
-            ]
-        )
-    if "cloud-hybrid" in presets:
-        lines.extend(
-            [
-                "",
-                "metrics:",
-                "  provider: otlp-external",
-                "  external_endpoint: https://otlp.example.com/v1/metrics",
-                "traces:",
-                "  provider: otlp-external",
-                "  external_endpoint: https://otlp.example.com/v1/traces",
-                "logs:",
-                "  provider: otlp-external",
-                "  external_endpoint: https://otlp.example.com/v1/logs",
-            ]
-        )
-    lines.extend(
-        [
-            "",
-            "# Onboard SaaS services (optional; supports keel Contract A alert rule import):",
-            "# services:",
-            "#   - name: my-saas-api",
-            "#     health_url: https://api.example.com/healthz",
-            "#     ready_url: https://api.example.com/readyz",
-            "#     alert_route: p0_prod",
-            "#     keel_alert_rules: ../my-saas-api/ops/keel-alert-rules.yml",
-            "",
-        ]
-    )
-    return "\n".join(lines)
-
-
-def cmd_init(args: argparse.Namespace) -> int:
-    presets = [p.strip() for p in str(args.preset).split(",") if p.strip()]
-    for p in presets:
-        if p not in VALID_PRESETS:
-            print(f"error: unknown preset {p!r} (valid: {', '.join(VALID_PRESETS)})", file=sys.stderr)
-            return 1
-
-    target_dir = pathlib.Path(args.dir).resolve()
-    target_dir.mkdir(parents=True, exist_ok=True)
-    stack_file = target_dir / "stack.yml"
-    env_example = target_dir / ".env.example"
-    local_schema = target_dir / ".keel-stack" / "schema.json"
-
-    if stack_file.exists() and not args.force:
-        print(f"error: {stack_file} already exists (use --force to overwrite)", file=sys.stderr)
-        return 1
-
-    # Ensure local schema exists for IDE autocomplete
-    if SCHEMA_PATH.is_file() and (not local_schema.exists() or args.force):
-        local_schema.parent.mkdir(parents=True, exist_ok=True)
-        if local_schema.resolve() != SCHEMA_PATH.resolve():
-            shutil.copy2(SCHEMA_PATH, local_schema)
-
-    stack_file.write_text(_init_stack_yml(presets, args.name), encoding="utf-8")
-    print(f"wrote {stack_file}")
-
-    src_env_example = REPO_ROOT / ".env.example"
-    if src_env_example.is_file() and (not env_example.exists() or args.force):
-        if env_example.resolve() != src_env_example.resolve():
-            shutil.copy2(src_env_example, env_example)
-            print(f"wrote {env_example}")
-
-    # Automatically run sync
-    sync_ns = argparse.Namespace(config=str(stack_file), check=False)
-    return cmd_sync(sync_ns)
-
-
-def cmd_sync(args: argparse.Namespace) -> int:
-    cfg_path, base_dir, out_dir = _config_and_dirs(args.config)
-    try:
-        eff, errs, warns = _load_validated(cfg_path, strict=False)
-    except Exception as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
-
-    for w in warns:
-        print(f"warning: {w}", file=sys.stderr)
-    if errs:
-        for e in errs:
-            print(f"error: {e}", file=sys.stderr)
-        return 1
-
-    try:
-        files, state = render_all(eff, base_dir)
-    except Exception as exc:
-        print(f"error: failed to render configuration: {exc}", file=sys.stderr)
-        return 1
-
-    diff = sync_to_disk(files, out_dir, check_only=bool(args.check))
-    drifted = bool(diff["created"] or diff["updated"] or diff["removed"])
-
-    if args.check:
-        if drifted:
-            print(
-                f"drift detected in {out_dir}: "
-                f"{len(diff['created'])} to create, {len(diff['updated'])} to update, {len(diff['removed'])} to remove",
-                file=sys.stderr,
-            )
-            for rel in diff["created"]:
-                print(f"  + {rel}", file=sys.stderr)
-            for rel in diff["updated"]:
-                print(f"  ~ {rel}", file=sys.stderr)
-            for rel in diff["removed"]:
-                print(f"  - {rel}", file=sys.stderr)
-            return 1
-        print(f"OK: {out_dir} is in sync with {cfg_path.name} ({len(files)} files, fingerprint={state['fingerprint'][:12]})")
-        return 0
-
+def cmd_removed(args: argparse.Namespace) -> int:
     print(
-        f"synced {out_dir} ({len(diff['created'])} created, {len(diff['updated'])} updated, "
-        f"{len(diff['removed'])} removed, {len(diff['unchanged'])} unchanged; fingerprint={state['fingerprint'][:12]})"
+        f"error: {REMOVED_COMMANDS[args.command]} was {REMOVED_HINT}.\n"
+        "Connect what you already run instead:\n"
+        "  keel-stack build      # notification hub: native configs for your Prometheus / Alertmanager / exporters / alert-relay\n"
+        "  keel-stack doctor     # are the components reachable, configs current, rules loaded?\n"
+        "  keel-stack plan       # hosted providers (Sentry, Better Stack): what to wire",
+        file=sys.stderr,
     )
-    if state["imported_rules"]:
-        print(f"  imported Contract A alert rules: {', '.join(state['imported_rules'])}")
-    return 0
-
-
-def cmd_up(args: argparse.Namespace) -> int:
-    cfg_path, base_dir, out_dir = _config_and_dirs(args.config)
-    try:
-        eff, errs, warns = _load_validated(cfg_path)
-    except Exception as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
-    if errs:
-        for e in errs:
-            print(f"error: {e}", file=sys.stderr)
-        return 1
-
-    drifted, _ = _check_drift(eff, base_dir, out_dir)
-    if drifted:
-        print(
-            "error: generated/ is missing or out of sync with stack.yml; run `keel-stack sync` first.",
-            file=sys.stderr,
-        )
-        return 1
-
-    cmd = _compose_cmd_args(eff, base_dir, out_dir)
-    for prof in args.profile or []:
-        cmd.extend(["--profile", prof])
-    cmd.append("up")
-    if not args.no_detach:
-        cmd.append("-d")
-    cmd.append("--build")
-    print(f"+ {' '.join(cmd)}")
-    proc = subprocess.run(cmd, cwd=str(base_dir))
-    return proc.returncode
-
-
-def cmd_down(args: argparse.Namespace) -> int:
-    cfg_path, base_dir, out_dir = _config_and_dirs(args.config)
-    compose_file = out_dir / "docker-compose.yml"
-    if not compose_file.is_file():
-        print(f"error: {compose_file} does not exist (run `keel-stack sync` first)", file=sys.stderr)
-        return 1
-    eff, _, _ = _load_validated(cfg_path)
-    cmd = _compose_cmd_args(eff or {}, base_dir, out_dir)
-    cmd.append("down")
-    if args.volumes:
-        cmd.append("-v")
-    print(f"+ {' '.join(cmd)}")
-    proc = subprocess.run(cmd, cwd=str(base_dir))
-    return proc.returncode
-
-
-def _validate_generated_compose_guardrails(compose_path: pathlib.Path, eff: dict[str, Any]) -> list[str]:
-    errs: list[str] = []
-    data = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or not isinstance(data.get("services"), dict):
-        return [f"{compose_path}: missing 'services' mapping"]
-    for name, svc in data["services"].items():
-        if not isinstance(svc, dict):
-            continue
-        if not svc.get("mem_limit"):
-            errs.append(f"compose guardrail: service {name!r} missing mem_limit")
-        if svc.get("restart") != "unless-stopped":
-            errs.append(f"compose guardrail: service {name!r} must set restart: unless-stopped")
-        if not svc.get("healthcheck"):
-            errs.append(f"compose guardrail: service {name!r} missing healthcheck")
-        logging_cfg = svc.get("logging") or {}
-        if logging_cfg.get("driver") != "json-file":
-            errs.append(f"compose guardrail: service {name!r} missing json-file log rotation")
-
-    # Verify local metrics container carries explicit retention flag
-    svcs = data["services"]
-    if eff["metrics"]["provider"] == "victoriametrics" and "victoriametrics" in svcs:
-        cmd_str = " ".join(str(x) for x in (svcs["victoriametrics"].get("command") or []))
-        if "--retentionPeriod=" not in cmd_str:
-            errs.append("retention guardrail: victoriametrics missing --retentionPeriod")
-    if eff["metrics"]["provider"] == "prometheus" and "prometheus" in svcs:
-        cmd_str = " ".join(str(x) for x in (svcs["prometheus"].get("command") or []))
-        if "--storage.tsdb.retention.time=" not in cmd_str:
-            errs.append("retention guardrail: prometheus missing --storage.tsdb.retention.time")
-    return errs
-
-
-def _validate_generated_storage_retention(out_dir: pathlib.Path, eff: dict[str, Any]) -> list[str]:
-    errs: list[str] = []
-    if eff["logs"]["provider"] == "loki":
-        lp = out_dir / "loki" / "loki.yaml"
-        if lp.is_file():
-            ld = yaml.safe_load(lp.read_text(encoding="utf-8")) or {}
-            if not (ld.get("compactor") or {}).get("retention_enabled") or not (ld.get("limits_config") or {}).get("retention_period"):
-                errs.append("retention guardrail: loki.yaml missing compactor retention_enabled or limits_config.retention_period")
-    if eff["traces"]["provider"] == "tempo":
-        tp = out_dir / "tempo" / "tempo.yaml"
-        if tp.is_file():
-            td = yaml.safe_load(tp.read_text(encoding="utf-8")) or {}
-            if not ((td.get("compactor") or {}).get("compaction") or {}).get("block_retention"):
-                errs.append("retention guardrail: tempo.yaml missing compactor.compaction.block_retention")
-    return errs
-
-
-def _validate_otel_guardrails(otel_path: pathlib.Path, eff: dict[str, Any]) -> list[str]:
-    errs: list[str] = []
-    data = yaml.safe_load(otel_path.read_text(encoding="utf-8"))
-    pipelines = ((data or {}).get("service") or {}).get("pipelines") or {}
-    for pname, pcfg in pipelines.items():
-        procs = pcfg.get("processors") or []
-        if not procs or procs[0] != "memory_limiter":
-            errs.append(f"otel guardrail: pipeline {pname!r} must start with memory_limiter (got {procs})")
-    if "metrics" in pipelines and eff["otel"]["cardinality_guard"]["enabled"]:
-        if "attributes/cardinality_guard" not in (pipelines["metrics"].get("processors") or []):
-            errs.append("otel guardrail: metrics pipeline missing attributes/cardinality_guard")
-    return errs
-
-
-def _run_live_smoke(eff: dict[str, Any]) -> list[str]:
-    errs: list[str] = []
-    bind = "127.0.0.1" if eff["network"]["bind_address"] == "0.0.0.0" else eff["network"]["bind_address"]
-
-    hosted = eff.get("mode") == "hosted"
-    checks: list[tuple[str, str]] = [] if hosted else [("otel-collector health", f"http://{bind}:13133/")]
-    if eff["metrics"]["provider"] == "victoriametrics":
-        checks.append(("victoriametrics health", f"http://{bind}:{eff['metrics']['port']}/health"))
-        checks.append(("victoriametrics promql", f"http://{bind}:{eff['metrics']['port']}/api/v1/query?query=up"))
-    elif eff["metrics"]["provider"] == "prometheus":
-        checks.append(("prometheus health", f"http://{bind}:{eff['metrics']['port']}/-/healthy"))
-        checks.append(("prometheus promql", f"http://{bind}:{eff['metrics']['port']}/api/v1/query?query=up"))
-    if eff["logs"]["provider"] == "loki":
-        checks.append(("loki ready", f"http://{bind}:{eff['logs']['port']}/ready"))
-    if eff["traces"]["provider"] == "tempo":
-        checks.append(("tempo ready", f"http://{bind}:{eff['traces']['port']}/ready"))
-    if eff["grafana"].get("enabled", True):
-        checks.append(("grafana health", f"http://{bind}:{eff['grafana']['port']}/api/health"))
-    if eff["notify"]["provider"] != "alertmanager":
-        checks.append(("alert-relay deadman healthz", f"http://{bind}:{eff['notify']['relay_port']}/healthz"))
-
-    for label, url in checks:
-        try:
-            with urllib.request.urlopen(url, timeout=5) as resp:
-                if resp.getcode() < 200 or resp.getcode() >= 300:
-                    errs.append(f"live: {label} ({url}) returned HTTP {resp.getcode()}")
-                else:
-                    print(f"  [live ok] {label} -> HTTP {resp.getcode()}")
-        except Exception as exc:
-            errs.append(f"live: {label} ({url}) failed: {exc}")
-    if hosted:
-        return errs  # hosted-only: alert-relay is the only container
-
-    # Inject a lightweight OTLP JSON metric smoke point into OTel Collector HTTP endpoint
-    otlp_url = f"http://{bind}:{eff['otel']['http_port']}/v1/metrics"
-    now_ns = str(int(time.time() * 1e9))
-    smoke_payload = {
-        "resourceMetrics": [
-            {
-                "resource": {
-                    "attributes": [{"key": "service.name", "value": {"stringValue": "keel-stack-smoke"}}]
-                },
-                "scopeMetrics": [
-                    {
-                        "metrics": [
-                            {
-                                "name": "keel_stack_smoke_check_total",
-                                "sum": {
-                                    "aggregationTemporality": 2,
-                                    "isMonotonic": True,
-                                    "dataPoints": [
-                                        {
-                                            "timeUnixNano": now_ns,
-                                            "asInt": "1",
-                                        }
-                                    ],
-                                },
-                            }
-                        ]
-                    }
-                ],
-            }
-        ]
-    }
-    try:
-        req = urllib.request.Request(
-            otlp_url,
-            data=json.dumps(smoke_payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            if resp.getcode() < 200 or resp.getcode() >= 300:
-                errs.append(f"live: OTLP smoke ingest ({otlp_url}) returned HTTP {resp.getcode()}")
-            else:
-                print(f"  [live ok] OTLP metric smoke ingest -> HTTP {resp.getcode()}")
-    except Exception as exc:
-        errs.append(f"live: OTLP smoke ingest ({otlp_url}) failed: {exc}")
-
-    return errs
+    return 2
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    cfg_path, base_dir, out_dir = _config_and_dirs(args.config)
-    all_errors: list[str] = []
-    all_warnings: list[str] = []
-
+    """Validate stack.yml: schema, health declarations, and the hub block (no files are written)."""
+    cfg_path = pathlib.Path(args.config).resolve()
     try:
         eff, errs, warns = _load_validated(cfg_path, strict=bool(args.strict))
-        all_errors.extend(errs)
-        all_warnings.extend(warns)
     except Exception as exc:
-        print(f"FAIL: {exc}", file=sys.stderr)
+        print(f"error: {exc}", file=sys.stderr)
         return 1
+    hub_errs: list[str] = []
+    if not errs and load_raw_yaml(cfg_path).get("hub"):
+        from .hub.model import load_hub
 
-    if eff and not errs:
-        # 1. Drift check
-        if not (out_dir / "docker-compose.yml").is_file():
-            all_errors.append(f"generated/docker-compose.yml not found; run `keel-stack sync` first")
-        else:
-            drifted, _ = _check_drift(eff, base_dir, out_dir)
-            if drifted:
-                all_errors.append("drift: generated/ is out of sync with stack.yml (run `keel-stack sync`)")
-
-            # 2. Validate every generated YAML & JSON file syntax
-            for f in sorted(out_dir.rglob("*")):
-                if not f.is_file():
-                    continue
-                if f.suffix in (".yml", ".yaml"):
-                    try:
-                        yaml.safe_load(f.read_text(encoding="utf-8"))
-                    except Exception as exc:
-                        all_errors.append(f"yaml syntax error in {f.relative_to(base_dir)}: {exc}")
-                elif f.suffix == ".json":
-                    try:
-                        json.loads(f.read_text(encoding="utf-8"))
-                    except Exception as exc:
-                        all_errors.append(f"json syntax error in {f.relative_to(base_dir)}: {exc}")
-
-            # 3. Compose, retention & OTel guardrails
-            all_errors.extend(_validate_generated_compose_guardrails(out_dir / "docker-compose.yml", eff))
-            all_errors.extend(_validate_generated_storage_retention(out_dir, eff))
-            otel_path = out_dir / "otel" / "otel-collector.yaml"
-            if otel_path.is_file():
-                all_errors.extend(_validate_otel_guardrails(otel_path, eff))
-
-            # 4. Real `docker compose config --quiet` check (when docker is available)
-            if shutil.which("docker"):
-                cmd = _compose_cmd_args(eff, base_dir, out_dir) + ["config", "--quiet"]
-                proc = subprocess.run(cmd, cwd=str(base_dir), capture_output=True, text=True)
-                if proc.returncode != 0:
-                    all_errors.append(f"docker compose config failed: {(proc.stderr or proc.stdout).strip()}")
-            else:
-                all_warnings.append("docker CLI not found in PATH; skipped `docker compose config` validation")
-
-            # 5. Optional live runtime smoke checks
-            if args.live and not all_errors:
-                all_errors.extend(_run_live_smoke(eff))
-
-    for w in all_warnings:
-        print(f"WARN: {w}", file=sys.stderr)
-    if all_errors:
-        for e in all_errors:
-            print(f"FAIL: {e}", file=sys.stderr)
+        hub = load_hub(load_raw_yaml(cfg_path), cfg_path.parent)
+        hub_errs, warns = hub.errors, warns + hub.warnings
+    for w in warns:
+        print(f"warning: {w}", file=sys.stderr)
+    for e in errs + hub_errs:
+        print(f"error: {e}", file=sys.stderr)
+    if errs or hub_errs or (args.strict and warns):
         return 1
-
-    mode = "static + live" if args.live else "static"
-    print(f"OK: keel-stack check passed ({mode}, strict={bool(args.strict)})")
+    print(f"OK: {cfg_path.name} is valid")
     return 0
 
 
 def cmd_notify_test(args: argparse.Namespace) -> int:
-    cfg_path, base_dir, _ = _config_and_dirs(args.config)
+    cfg_path = pathlib.Path(args.config).resolve()
+    base_dir = cfg_path.parent
     try:
         eff, errs, _ = _load_validated(cfg_path)
     except Exception as exc:
@@ -501,13 +101,8 @@ def cmd_notify_test(args: argparse.Namespace) -> int:
     routing_key = env_map.get("PAGERDUTY_ROUTING_KEY", "").strip()
 
     service_sample = (eff.get("services") or [{}])[0].get("name", eff["name"])
-    links = build_observability_links(
-        grafana_url=eff["network"]["public_grafana_url"],
-        service=str(service_sample),
-        runbook_url=str(notify_cfg.get("default_runbook_url") or ""),
-        has_loki=eff["logs"]["provider"] == "loki",
-        has_tempo=eff["traces"]["provider"] == "tempo",
-    )
+    runbook = str(notify_cfg.get("default_runbook_url") or "")
+    links = {"runbook": runbook} if runbook else {}
 
     title = f"[TEST][{route_name}] keel-stack notification check ({eff['name']})"
     message = (
@@ -567,40 +162,6 @@ def cmd_notify_test(args: argparse.Namespace) -> int:
         file=sys.stderr,
     )
     return 1
-
-
-def _docker_running_status(eff: dict[str, Any], base_dir: pathlib.Path, out_dir: pathlib.Path) -> list[dict[str, str]]:
-    if not shutil.which("docker") or not (out_dir / "docker-compose.yml").is_file():
-        return []
-    cmd = _compose_cmd_args(eff, base_dir, out_dir) + ["ps", "--format", "json"]
-    proc = subprocess.run(cmd, cwd=str(base_dir), capture_output=True, text=True)
-    if proc.returncode != 0 or not proc.stdout.strip():
-        return []
-    out: list[dict[str, str]] = []
-    raw = proc.stdout.strip()
-    try:
-        parsed = json.loads(raw)
-        items = parsed if isinstance(parsed, list) else [parsed]
-    except json.JSONDecodeError:
-        items = []
-        for line in raw.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                items.append(json.loads(line))
-            except json.JSONDecodeError:
-                pass
-    for item in items:
-        if isinstance(item, dict):
-            out.append(
-                {
-                    "service": str(item.get("Service") or item.get("Name") or ""),
-                    "state": str(item.get("State") or ""),
-                    "health": str(item.get("Health") or ""),
-                }
-            )
-    return out
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -764,101 +325,6 @@ def cmd_setup(args: argparse.Namespace) -> int:
     return 1 if s["blocked"] or s["unknown"] or s["error"] else 0
 
 
-def cmd_status(args: argparse.Namespace) -> int:
-    cfg_path, base_dir, out_dir = _config_and_dirs(args.config)
-    try:
-        eff, errs, _ = _load_validated(cfg_path)
-    except Exception as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
-    if errs:
-        for e in errs:
-            print(f"error: {e}", file=sys.stderr)
-        return 1
-
-    drifted, _ = _check_drift(eff, base_dir, out_dir)
-    fp = compute_fingerprint(eff, base_dir)
-    imported_files = [str(p) for _, p in collect_imported_rule_files(eff, base_dir) if p.is_file()]
-    probe_targets = [t["url"] for t in (eff["probes"].get("targets") or [])]
-    for svc in eff.get("services") or []:
-        if svc.get("health_url"):
-            probe_targets.append(svc["health_url"])
-        if svc.get("ready_url"):
-            probe_targets.append(svc["ready_url"])
-    probe_targets = list(dict.fromkeys(probe_targets))
-
-    env_map = resolve_env(base_dir)
-    if eff["errors"]["provider"] == "glitchtip":
-        sentry_dsn = f"http://<key>@127.0.0.1:{eff['errors']['port']}/1 (create project in GlitchTip UI)"
-    elif eff["errors"]["provider"] in ("sentry-saas", "sentry-external"):
-        dsn_env = str(eff["errors"].get("external_dsn_env") or "SENTRY_DSN")
-        sentry_dsn = env_map.get(dsn_env) or f"${{{dsn_env}}}"
-    else:
-        sentry_dsn = "(disabled)"
-
-    status_data: dict[str, Any] = {
-        "version": __version__,
-        "name": eff["name"],
-        "config": str(cfg_path),
-        "presets": eff["presets"],
-        "drifted": drifted,
-        "fingerprint": fp[:12],
-        "slots": {
-            "metrics": eff["metrics"]["provider"],
-            "traces": eff["traces"]["provider"],
-            "logs": eff["logs"]["provider"],
-            "errors": eff["errors"]["provider"],
-            "probes": eff["probes"]["provider"],
-            "notify": eff["notify"]["provider"],
-            "ingress": eff["ingress"]["provider"],
-        },
-        "retention": {
-            "metrics": eff["metrics"]["retention"] if eff["metrics"]["provider"] in LOCAL_METRICS_PROVIDERS else "external",
-            "traces": eff["traces"]["retention"] if eff["traces"]["provider"] in LOCAL_TRACES_PROVIDERS else "external/none",
-            "logs": eff["logs"]["retention"] if eff["logs"]["provider"] in LOCAL_LOGS_PROVIDERS else "external/none",
-            "errors": f"{eff['errors']['retention_days']}d" if eff["errors"]["provider"] == "glitchtip" else "external/none",
-        },
-        "collectors": eff["collectors"],
-        "services": [s["name"] for s in (eff.get("services") or [])],
-        "imported_rule_files": imported_files,
-        "probe_targets": probe_targets,
-        "endpoints": {
-            "OTEL_EXPORTER_OTLP_ENDPOINT": eff["network"]["public_otlp_url"],
-            "PROMQL_URL": eff["network"]["public_promql_url"],
-            "GRAFANA_URL": eff["network"]["public_grafana_url"] if eff["grafana"].get("enabled", True) else "(disabled)",
-            "SENTRY_DSN": sentry_dsn,
-        },
-        "docker_containers": _docker_running_status(eff, base_dir, out_dir),
-    }
-
-    if args.json:
-        print(json.dumps(status_data, indent=2))
-        return 0
-
-    print(f"keel-stack v{__version__} — {status_data['name']}")
-    print(f"  Config:      {status_data['config']}")
-    print(f"  Presets:     {', '.join(status_data['presets'])}")
-    print(f"  Sync state:  {'DRIFTED (run keel-stack sync)' if drifted else 'in sync'} ({status_data['fingerprint']})")
-    print("  Slots:")
-    for k, v in status_data["slots"].items():
-        print(f"    {k:<10} {v}")
-    print("  Retention:")
-    for k, v in status_data["retention"].items():
-        print(f"    {k:<10} {v}")
-    print(f"  Services:    {', '.join(status_data['services']) or '(none)'}")
-    print(f"  Rule files:  {len(imported_files)} imported")
-    print(f"  Probes:      {len(probe_targets)} target(s)")
-    print("  Endpoints:")
-    for k, v in status_data["endpoints"].items():
-        print(f"    {k}={v}")
-    if status_data["docker_containers"]:
-        print("  Docker Runtime:")
-        for c in status_data["docker_containers"]:
-            h = f" ({c['health']})" if c["health"] else ""
-            print(f"    - {c['service']}: {c['state']}{h}")
-    return 0
-
-
 def _provider_names() -> list[str]:
     from .providers import REGISTRY
 
@@ -868,47 +334,21 @@ def _provider_names() -> list[str]:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="keel-stack",
-        description="Pluggable, cloud-agnostic Docker runtime health and observability framework.",
+        description="Connect the services you already run: alert notification hub (build / doctor / verify) and hosted providers (plan / apply).",
     )
     p.add_argument("--version", action="version", version=f"keel-stack {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
-    # init
-    p_init = sub.add_parser("init", help="Initialize stack.yml and .env.example, then sync generated/")
-    p_init.add_argument(
-        "--preset",
-        default="minimal",
-        help="Preset or comma-separated presets (minimal|full-oss|cloud-hybrid|saas-pg-redis|secure-ingress)",
-    )
-    p_init.add_argument("--name", default="keel-stack", help="Stack name (default: keel-stack)")
-    p_init.add_argument("--dir", default=".", help="Target directory (default: current directory)")
-    p_init.add_argument("--force", action="store_true", help="Overwrite existing stack.yml / .env.example")
-    p_init.set_defaults(func=cmd_init)
-
-    # sync
-    p_sync = sub.add_parser("sync", help="Validate stack.yml and deterministically render generated/")
-    p_sync.add_argument("--config", default="stack.yml", help="Path to stack.yml")
-    p_sync.add_argument("--check", action="store_true", help="Check for drift without modifying generated/")
-    p_sync.set_defaults(func=cmd_sync)
-
-    # up
-    p_up = sub.add_parser("up", help="Start the stack via docker compose (verifies zero drift first)")
-    p_up.add_argument("--config", default="stack.yml", help="Path to stack.yml")
-    p_up.add_argument("--profile", action="append", help="Optional docker compose profile")
-    p_up.add_argument("--no-detach", action="store_true", help="Run in foreground instead of detached mode")
-    p_up.set_defaults(func=cmd_up)
-
-    # down
-    p_down = sub.add_parser("down", help="Stop the stack via docker compose")
-    p_down.add_argument("--config", default="stack.yml", help="Path to stack.yml")
-    p_down.add_argument("--volumes", action="store_true", help="Also remove named data volumes")
-    p_down.set_defaults(func=cmd_down)
+    # removed in v0.7.0: print a migration hint and exit 2
+    for name in REMOVED_COMMANDS:
+        p_rm = sub.add_parser(name, help=f"Removed in v0.7.0 ({name}); prints migration hints", add_help=True)
+        p_rm.add_argument("rest", nargs=argparse.REMAINDER)
+        p_rm.set_defaults(func=cmd_removed)
 
     # check
-    p_check = sub.add_parser("check", help="Run static guardrails, compose config validation, and optional live checks")
+    p_check = sub.add_parser("check", help="Validate stack.yml (schema, health declarations, hub block); writes nothing")
     p_check.add_argument("--config", default="stack.yml", help="Path to stack.yml")
-    p_check.add_argument("--live", action="store_true", help="Also run live runtime HTTP health & OTLP smoke checks")
-    p_check.add_argument("--strict", action="store_true", help="Treat security/stability warnings as errors")
+    p_check.add_argument("--strict", action="store_true", help="Treat warnings as errors")
     p_check.set_defaults(func=cmd_check)
 
     # notify-test
@@ -986,12 +426,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_su.add_argument("--apply", action="store_true", help="Actually change the provider (otherwise print the plan)")
     p_su.add_argument("--json", action="store_true", help="Machine-readable JSON output")
     p_su.set_defaults(func=cmd_setup)
-
-    # status
-    p_st = sub.add_parser("status", help="Show active presets, providers, retention, endpoints, and Docker status")
-    p_st.add_argument("--config", default="stack.yml", help="Path to stack.yml")
-    p_st.add_argument("--json", action="store_true", help="Output machine-readable JSON")
-    p_st.set_defaults(func=cmd_status)
 
     return p
 

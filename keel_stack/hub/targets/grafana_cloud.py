@@ -111,7 +111,7 @@ class GrafanaCloudTarget(Target):
             headers = {"Authorization": f"Basic {tok}"}
         # Prometheus targets are not exposed by Grafana Cloud: doctor checks Alloy's scrape status there instead.
         return {"alertmanager": env.env_value("GRAFANA_CLOUD_AM_URL").rstrip("/") + "/alertmanager", "alertmanager_headers": headers,
-                "alertmanager_ready": "/api/v2/status", "prometheus": ""}
+                "alertmanager_ready": "/api/v2/status", "prometheus": "", "reloadable": False}
 
     def ingest_alertmanager_url(self, hub: Any) -> str:
         return ""  # the relay reads ALERTMANAGER_URL (set in Compose from GRAFANA_CLOUD_AM_URL)

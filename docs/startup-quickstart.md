@@ -46,7 +46,7 @@ keel-stack 不会把凭据写进文件，也不会打印出来。
 
 ## 1. 写声明（约 3 分钟）
 
-`stack.yml` 写用哪家服务、告警发到哪里。不写 `presets` 就是“只用托管服务”模式：`keel-stack sync` 只生成 alert-relay。
+`stack.yml` 写用哪家服务、告警发到哪里。
 
 ```yaml
 version: 1
@@ -139,16 +139,18 @@ keel-stack apply --yes    # CI / 脚本里用
 
 ## 4. 跑起 alert-relay（约 2 分钟）
 
-Sentry 没有飞书集成，需要 alert-relay 做转换。它必须能被 Sentry 从公网访问到，例如挂在已有的反向代理后面（`https://relay.example.com`）。
+Sentry 没有飞书集成，需要 alert-relay 做转换。它必须能被 Sentry 从公网访问到，比如挂在已有的反向代理后面，地址形如 `https://relay.example.com`。
+
+alert-relay 以镜像发布，用你自己的平台运行即可：Docker、Dokploy、Kubernetes 都可以。keel-stack 不负责部署。下面是用 Docker 的例子：
 
 ```bash
-./install.sh
-keel-stack sync                         # 只用托管服务时，generated/ 里只有 alert-relay
-cp .env.example .env                    # 填好第 0 步的飞书 webhook 和 ALERT_RELAY_WEBHOOK_TOKEN
-keel-stack up                           # 启动 alert-relay
+docker login ghcr.io                     # 私有镜像，需要一个有 read:packages 权限的 token
+docker run -d --name alert-relay --restart unless-stopped -p 9095:9095 \
+  -e ALERT_RELAY_WEBHOOK_TOKEN=... -e ALERT_WEBHOOK_P0_PROD=... -e ALERT_WEBHOOK_P1_OPS=... \
+  -v alert-relay-state:/var/lib/alert-relay ghcr.io/brizenchi/keel-stack-relay:0.7.0
 ```
 
-生成的 Compose 会把 `ALERT_RELAY_WEBHOOK_TOKEN` 传给 alert-relay；Sentry 的 webhook 地址会由 `apply` 自动带上它。alert-relay 会根据 tag 认出是哪个服务的告警，再按这个服务的 tier 发到对应的飞书群。
+`apply` 会把 `ALERT_RELAY_WEBHOOK_TOKEN` 自动带进 Sentry 的 webhook 地址。这条 `/webhook/sentry` 直连路径按 Sentry 的级别送卡片：fatal 发到 `p0_prod`，其他发到 `p1_ops`。如果想按服务 tier 分级、合并重复告警、静默告警，请改用告警通知中枢（`/ingest/sentry`），见 [notification-hub-quickstart.md](notification-hub-quickstart.md)。
 
 ## 5. 体检和端到端验证（1 分钟）
 

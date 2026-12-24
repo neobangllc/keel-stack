@@ -29,7 +29,6 @@ from keel_stack.health.model import (  # noqa: E402
     load_service_health,
     validate_health_document,
 )
-from keel_stack.renderers import render_all  # noqa: E402
 
 PASSED = 0
 FAILED = 0
@@ -45,8 +44,8 @@ def check(name: str, cond: bool, detail: str = "") -> None:
         print(f"  [FAIL] {name}" + (f" :: {detail}" if detail else ""), file=sys.stderr)
 
 
-def stack(services: list[dict[str, Any]], presets: list[str] | None = None) -> dict[str, Any]:
-    return {"version": 1, "presets": presets or ["minimal"], "services": services}
+def stack(services: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"version": 1, "services": services}
 
 
 def resolve(raw: dict[str, Any], base: pathlib.Path = REPO_ROOT) -> tuple[list[dict[str, Any]], list[str]]:
@@ -127,7 +126,7 @@ def test_contract_model() -> None:
         _, errs = resolve(stack([{"name": "api", "health_file": "missing.yml"}]), tdir)
         check("missing health_file is an error", any("file not found" in e for e in errs), str(errs))
         sem_errs, _ = validate_semantics(resolve_config(stack([{"name": "api", "health_file": "missing.yml"}])), tdir)
-        check("validate_semantics surfaces health errors (sync/check fail)", any("health:" in e for e in sem_errs), str(sem_errs))
+        check("validate_semantics surfaces health errors (check fails)", any("health:" in e for e in sem_errs), str(sem_errs))
 
     _, errs = resolve(stack([{"name": "p", "tier": "standard", "level": "L0"}]))
     check("L0 without any probe is rejected", any("L0 needs at least one probe" in e for e in errs), str(errs))
@@ -140,7 +139,6 @@ def test_contract_model() -> None:
 
     legacy = stack([{"name": "legacy", "health_url": "https://x.example.com/healthz", "slo": {"p95_ms": 300}}])
     check("legacy slo.p95_ms still passes the stack schema", validate_against_schema(legacy) == [])
-    check("unmanaged legacy service renders no health catalog", "health/catalog.json" not in render_all(resolve_config(legacy), REPO_ROOT)[0])
 
     # stack.yml services[] must accept exactly the health.yml contract fields
     hs = json.loads((REPO_ROOT / ".keel-stack" / "health.schema.json").read_text(encoding="utf-8"))
@@ -152,18 +150,6 @@ def test_contract_model() -> None:
         if k not in ("name", "slo", "alert_route") and inline.get(k) != v
     ] + [k for k, v in contract["slo"]["properties"].items() if inline["slo"]["properties"].get(k) != v]
     check("stack.yml services[] schema mirrors health.schema.json contract fields", not mismatched, str(mismatched))
-
-
-def test_catalog_render() -> None:
-    print("\n[health 2] Rendered health catalog")
-    raw = yaml.safe_load((REPO_ROOT / "examples" / "service-health.stack.yml").read_text(encoding="utf-8"))
-    files, _ = render_all(resolve_config(raw), REPO_ROOT / "examples")
-    cat = json.loads(files.get("health/catalog.json", "{}"))
-    check(
-        "generated/health/catalog.json lists the 3 managed services with resolved SLOs",
-        [s["name"] for s in cat.get("services", [])] == ["billing-api", "marketing-site", "checkout-api"]
-        and cat["services"][0]["slo"]["budgetingMethod"] == "Occurrences",
-    )
 
 
 def test_providers() -> None:
@@ -188,13 +174,10 @@ def test_providers() -> None:
     legacy, _ = resolve(stack([{"name": "s", "tier": "standard", "probes": {"liveness": "https://s.example.com/healthz"}}]))
     lp = legacy[0]["providers"]
     check(
-        "old-style declarations stay valid: uptime inferred keel-stack (blackbox), notify inferred feishu, errors undeclared",
-        lp["uptime"] == {"provider": "keel-stack", "source": "inferred"}
-        and lp["notify"]["provider"] == "feishu" and lp["errors"]["provider"] is None,
+        "old-style declarations stay valid: notify inferred feishu; uptime / errors undeclared (no self-hosted stack inference since v0.7.0)",
+        lp["uptime"]["provider"] is None and lp["notify"]["provider"] == "feishu" and lp["errors"]["provider"] is None,
         json.dumps(lp),
     )
-    gl, _ = resolve({**stack([{"name": "g", "tier": "standard"}], ["full-oss"])})
-    check("errors inferred keel-stack when the stack runs GlitchTip", gl[0]["providers"]["errors"]["provider"] == "keel-stack")
     bad = {"version": 1, "service": {"name": "x", "providers": {"errors": "rollbar", "uptime": {"provider": "betterstack", "token": "t"}}}}
     errs = validate_health_document(bad)
     check("schema rejects unsupported providers and inline credentials", len(errs) >= 2, str(errs))
@@ -371,9 +354,9 @@ def test_health_sources() -> None:
             and by["web"]["origin"] == {"kind": "file", "file": "../extra/web.health.yml"},
             f"{errs} {list(by)}",
         )
-        check("discovered files count for the sync fingerprint", (root / "repos/orders/ops/health.yml").resolve() in health_files(eff, ops))
+        check("discovered files are listed by health_files", (root / "repos/orders/ops/health.yml").resolve() in health_files(eff, ops))
         sem_errs, sem_warns = validate_semantics(eff, ops)
-        check("source problems are warnings for check/sync, not errors", not sem_errs and sum("health_sources:" in w for w in sem_warns) == 6, f"{sem_errs} {sem_warns}")
+        check("source problems are warnings for check, not errors", not sem_errs and sum("health_sources:" in w for w in sem_warns) == 6, f"{sem_errs} {sem_warns}")
 
         (ops / "stack.yml").write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if not k.startswith(("SENTRY_", "BETTERSTACK_", "ALERT_WEBHOOK", "FEISHU_"))}
@@ -394,8 +377,8 @@ def test_health_sources() -> None:
         check("plan --fail-on drift exits 1 on source problems; JSON carries sources", gate.returncode == 1 and pj.get("drift") is True and len(pj["sources"]["issues"]) == 6, gate.stdout[-500:] + gate.stderr)
         doc = subprocess.run([cli, "doctor", "--offline"], cwd=str(ops), env=env, capture_output=True, text=True)
         check("doctor shows the same source section", "health.yml 来源（stack.yml health_sources）" in doc.stdout and "⛔ 版本不匹配" in doc.stdout, doc.stdout + doc.stderr)
-        chk = subprocess.run([cli, "sync", "--config", str(ops / "stack.yml")], cwd=str(ops), env=env, capture_output=True, text=True)
-        check("keel-stack sync succeeds and warns about the source problems", chk.returncode == 0 and "health_sources:" in chk.stderr, chk.stdout[-300:] + chk.stderr[-600:])
+        chk = subprocess.run([cli, "check", "--config", str(ops / "stack.yml")], cwd=str(ops), env=env, capture_output=True, text=True)
+        check("keel-stack check succeeds and warns about the source problems", chk.returncode == 0 and "health_sources:" in chk.stderr, chk.stdout[-300:] + chk.stderr[-600:])
 
         clean = {**raw, "health_sources": ["../repos/orders/ops/health.yml", "../extra/web.health.yml"]}
         (ops / "stack.yml").write_text(yaml.safe_dump(clean, sort_keys=False), encoding="utf-8")
@@ -408,7 +391,6 @@ def test_health_sources() -> None:
 
 def main() -> int:
     test_contract_model()
-    test_catalog_render()
     test_providers()
     test_schema_version_and_keel_origin()
     test_health_sources()

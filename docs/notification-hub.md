@@ -2,7 +2,7 @@
 
 > **状态：v0.5.0 实现，v0.6.0 起 keel-stack 只生成配置、不运行容器。**
 >
-> - 怎么运行生成的配置：[怎么运行（notification-hub-run.md）](notification-hub-run.md)，包括参考 Compose、Dokploy、已有的 Prometheus/Alertmanager、Kubernetes。
+> - 怎么把生成的配置接到已部署的组件上：[对接已部署的组件（notification-hub-run.md）](notification-hub-run.md)，包括挂载、重载、doctor 一致性检查，以及 Dokploy、Kubernetes、已有 Prometheus 的对接要点。
 > - 怎么用：[上手指南（notification-hub-quickstart.md）](notification-hub-quickstart.md)。其中有 10 分钟本地演示、真实服务接入、常用操作、排障，以及 `stack.yml` 字段参考。
 > - 示例：[`examples/notification-hub/`](../examples/notification-hub/README.md)。
 > - 本文讲设计、已定的决定（[§17](#17-决定可覆盖)，都可以覆盖）和接口约定（[§18](#18-接口一览)）。
@@ -150,7 +150,7 @@ flowchart LR
 - 每个拉取的资源都有一条 `MetricsSourceDown` 规则：连续 15 分钟采集不到就报 P1；
 - 永远触发的 `Watchdog` 告警经 relay 去 ping 外部的死信开关（dead man's switch）。只要中间任何一环挂了，外部就会报警。
 
-凭据按需提供：只有要拉数值的服务商才需要 token。生成的配置从 `hub.secrets_dir` 下的密钥文件读取凭据，文件由你在运行时提供（比如参考 Compose 里的 Compose secret），生成的文件里不会出现任何凭据值。
+凭据按需提供：只有要拉数值的服务商才需要 token。生成的配置从 `hub.secrets_dir` 下的密钥文件读取凭据，文件由你的部署方式提供，生成的文件里不会出现任何凭据值。
 
 ## 6. 事件类：接入层与映射文件
 
@@ -324,7 +324,7 @@ keel-stack digest show|flush
 | `.env.example` | relay 需要的所有环境变量名 |
 | `RUNNING.md` | 本次 build 要用的镜像版本、挂载、地址（`hub.endpoints`）和密钥文件清单 |
 
-v0.6.0 起不再生成 `docker-compose.yml` 和 `alert-relay-src/`。
+v0.6.0 起不再生成 `docker-compose.yml` 和 `alert-relay-src/`。v0.7.0 起，keel-stack 也不再提供参考 Compose：它只接入你已部署的组件。`build --reload` 可以显式触发重载，`doctor` 会检查运行中的组件是否用了这份配置（[对接已部署的组件 §3–§4](notification-hub-run.md#3-让配置生效重载)）。
 
 ## 12. doctor、演练、静默、汇总
 
@@ -348,7 +348,7 @@ v0.6.0 起不再生成 `docker-compose.yml` 和 `alert-relay-src/`。
 | `doctor`、`verify` | 有 `hub:` 块时，默认显示中枢报告、做各级出口演练；加 `--health` 就是原来的 L0–L3 体检和 verify | 没有 `hub:` 块时完全不变 |
 | alert-relay `/webhook/alertmanager`、`/webhook/grafana` | 就是中枢的出口 | 不变 |
 | alert-relay `/webhook/sentry` | 弃用，会打日志，保留到下一个小版本 | 行为不变 |
-| `sync` 和自建可观测栈（presets、6 个槽位） | 仍然是可选项。`build` 生成的中枢放在 `generated/hub/`，和 `sync` 生成的东西互不影响 | 不变 |
+| `sync` / `up` 和自建可观测栈（presets、6 个槽位） | **v0.7.0 删除**：keel-stack 只接入已部署的组件 | 旧命令给出迁移提示后退出（退出码 2） |
 | Contracts A / B / C（与 keel 的约定） | 不受影响 | 不变 |
 
 ## 14. 改动频率
@@ -375,7 +375,7 @@ v0.6.0 起不再生成 `docker-compose.yml` 和 `alert-relay-src/`。
 |---|---|
 | `tests/test_channels.py` | 每个注册的渠道都要过：配置检查、触发和恢复两种卡片、超长截断、请求体里没有凭据、回执判断、429 重试 |
 | `tests/test_relay_hub.py` | 接入引擎；每个内置映射文件的 `examples`；relay 的接入、多渠道发送、P2 缓冲（含重启后恢复、手动发送、定时）、心跳、Watchdog、token、弃用的 Sentry 路径 |
-| `tests/test_hub.py` | build 的确定性、生成文件里没有凭据、只生成原生配置；参考 Compose 满足底线、镜像版本一致；配置校验；数值来源、事件来源、邮件来源（HTTP、RFC 822、IMAP、用 node 跑生成的 Worker）、告警引擎 API（演练和静默）、部署目标（共用文件相同、Grafana Cloud 上传到模拟的 Mimir）的一致性测试；核心代码里不出现服务商、渠道、部署目标名字的分支 |
+| `tests/test_hub.py` | build 的确定性、生成文件里没有凭据、只生成原生配置；镜像版本一致；配置校验；数值来源、事件来源、邮件来源（HTTP、RFC 822、IMAP、用 node 跑生成的 Worker）、告警引擎 API（演练和静默）、部署目标（共用文件相同、Grafana Cloud 上传到模拟的 Mimir）的一致性测试；核心代码里不出现服务商、渠道、部署目标名字的分支 |
 | `tests/upstream_validate.py` | 用两种部署目标构建示例，再用 promtool、amtool、blackbox_exporter 校验生成结果；为每个服务商模块生成 promtool 单元测试，验证 P0/P1/P2 阈值按声明触发 |
 
 ## 17. 决定（可覆盖）
@@ -395,7 +395,7 @@ v0.6.0 起不再生成 `docker-compose.yml` 和 `alert-relay-src/`。
 | 9 | "#112" 是什么 | 是 bot 内部的事项编号，需求是 relay 支持 Slack、Telegram、Discord（加上已有的飞书） | — |
 | 10 | Sentry 走哪条路 | 新配置默认走 `/ingest/sentry`，经过 Alertmanager。旧的 `/webhook/sentry` 保留到下一个小版本，并打弃用日志 | — |
 | 11 | `plan` / `apply` | 冻结：保留为可选的接线助手，不再增加服务商 | — |
-| 12 | 部署方式 | 自建是一等支持。Grafana Cloud 也已实现并支持自动上传，但上传接口还需要在真实 stack 上核实。**v0.6.0 起 keel-stack 不再生成 Compose，也不启动任何容器**；relay 以 `ghcr.io/brizenchi/keel-stack-relay` 镜像发布 | `hub.target`；运行方式见 [怎么运行](notification-hub-run.md) |
+| 12 | 部署方式 | 自建是一等支持。Grafana Cloud 也已实现并支持自动上传，但上传接口还需要在真实 stack 上核实。**keel-stack 只接入已部署的组件**：不生成 Compose，不启动任何容器（v0.6.0），也不提供参考部署文件（v0.7.0）；relay 以 `ghcr.io/brizenchi/keel-stack-relay` 镜像发布 | `hub.target`；对接方式见 [对接已部署的组件](notification-hub-run.md) |
 | 13 | Email Worker 代码 | 由 keel-stack 生成和维护 | — |
 | 14 | 项目以哪里为准 | 以团队 `stack.yml` 的 `projects` 为准。`health_sources` 自动发现是可选的补充，会读取 tier | `hub.discover_projects: false` |
 

@@ -15,7 +15,7 @@ A complete worked example (one service repo's `keel.yml`, its generated `health.
 | 5 | `keel-stack doctor` sees the release | operations / CI | operations repo | the service reaches **L3** |
 | 6 | keel's post-deploy check: health endpoints + new Sentry errors | keel `post-deploy-verify.yml` | service repo CI | pass, or rollback + alert |
 
-No self-hosted Prometheus is needed anywhere in this flow. The PromQL-based contracts from earlier versions still work and are described under [Self-hosted option](#self-hosted-option-promql-contracts-a-and-c).
+No self-hosted Prometheus is needed anywhere in this flow. keel-stack's bundled self-hosted stack was removed in v0.7.0; see [PromQL contracts](#promql-contracts-a-and-c-with-your-own-prometheus) for teams that run their own Prometheus.
 
 ## 1. `keel.yml`: the only service configuration
 
@@ -171,40 +171,12 @@ probes:
 
 `keel` runs these probes every 15 minutes and alerts Feishu / Slack directly if the relay stops answering.
 
-## Self-hosted option: PromQL (Contracts A and C)
+## PromQL contracts (A and C) with your own Prometheus
 
-Teams that run keel-stack's self-hosted stack (OpenTelemetry Collector + VictoriaMetrics / Prometheus + Grafana) can keep the original PromQL contracts from `brizenchi/keel#1`. They are optional; nothing above depends on them.
+keel-stack no longer runs an OpenTelemetry Collector, Prometheus or Grafana (removed in v0.7.0). If you run your own Prometheus, the original contracts from `brizenchi/keel#1` still work without keel-stack in the middle:
 
-### Contract A: Code → Stack (`ops/keel-alert-rules.yml`)
+- **Contract A (code -> alert rules).** `keel sync` exports `ops/keel-alert-rules.yml`, which contains `KeelServiceHighErrorRate` and `KeelServiceHighLatencyP95`. It is a standard Prometheus rules file, so add it to your Prometheus `rule_files`. The queries expect `http_server_requests_total` and `http_server_request_duration_seconds_bucket` with a `service` label taken from OTel `service.name`. `services[].keel_alert_rules` in `stack.yml` is ignored since v0.7.0.
+- **Contract B (deploy annotations).** Post Grafana annotations from keel's release job to your own Grafana. keel-stack no longer ships dashboards. For L3, use Sentry releases (`deploy_markers: sentry`).
+- **Contract C (post-deploy PromQL gate).** Point keel's `post-deploy-verify.yml` at your Prometheus `/api/v1/query` (`PROMQL_URL`, `PROMQL_TOKEN` if it is behind auth).
 
-```yaml
-# keel.yml
-service:
-  name: billing-api
-  slo: { p95_ms: 500, error_rate: 0.01, window: 5m, for: 5m, alert_route: p0_prod }
-  observability:
-    export_alert_rules: true
-    verify_promql: 'sum(rate(http_server_requests_total{service="billing-api",status=~"5.."}[5m])) / clamp_min(sum(rate(http_server_requests_total{service="billing-api"}[5m])), 1)'
-    verify_max_value: 0.05
-```
-
-1. `keel sync` exports `ops/keel-alert-rules.yml` with `KeelServiceHighErrorRate` and `KeelServiceHighLatencyP95`.
-2. In `stack.yml`, point `services[].keel_alert_rules` at that file, or put exported files in `extensions.extra_alert_rules_dirs`.
-3. `keel-stack sync` validates the file and merges its groups into `generated/alerts/rules.yml`.
-4. The OTel Collector maps `resource.attributes["service.name"]` to the `service` label, so the exported queries match the metric names `http_server_requests_total` and `http_server_request_duration_seconds_bucket`.
-
-### Contract B (self-hosted variant): Grafana deploy annotations
-
-Besides the Sentry release, keel's `release.yml` can post a Grafana annotation (`POST ${GRAFANA_URL}/api/annotations`, `tags: ["deploy", "<service>"]`). keel-stack's `01-saas-service-overview.json` dashboard shows annotations tagged `deploy`, `deployment` or `release` as vertical markers. Set `deploy_markers: keel-stack` in `health.yml` to count them for L3. Secrets: `GRAFANA_URL`, `GRAFANA_API_TOKEN` (`annotations:write`).
-
-### Contract C: Stack → Release (PromQL post-deploy gate)
-
-Instead of (or in addition to) step 6, keel's `post-deploy-verify.yml` can query keel-stack's PromQL API and roll back when `verify_promql` exceeds `verify_max_value`. With `ingress.provider: caddy`, Caddy exposes `/promql/api/v1/query` (and `/api/v1/query`) behind `Authorization: Bearer ${PROMQL_BEARER_TOKEN}`.
-
-| Kind | Name | Value |
-|---|---|---|
-| Variable | `PROMQL_URL` | `https://obs.example.com/promql` |
-| Variable | `POST_DEPLOY_PROMQL_WAIT_SECONDS` | `30` |
-| Secret | `PROMQL_TOKEN` | Same value as `PROMQL_BEARER_TOKEN` in keel-stack's `.env` |
-
-For the self-hosted dead-man's switch, probe `https://obs.example.com/healthz` (Caddy) instead of the relay, with `expect_body: '"status": "ok"'`.
+For the notification hub's alert rules (probes, heartbeats, provider quotas), see [notification-hub-run.md](notification-hub-run.md).

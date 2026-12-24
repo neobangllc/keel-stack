@@ -15,7 +15,7 @@
 ## 目录
 
 1. [前置条件](#1-前置条件)
-2. [10 分钟本地演示（不需要任何服务商账号）](#2-10-分钟本地演示不需要任何服务商账号)
+2. [10 分钟演示（不需要任何服务商账号）](#2-10-分钟演示不需要任何服务商账号)
 3. [接入真实服务](#3-接入真实服务)
 4. [常用操作](#4-常用操作)
 5. [排障：收不到卡片怎么查](#5-排障收不到卡片怎么查)
@@ -26,63 +26,98 @@
 
 ## 1. 前置条件
 
+keel-stack **只接入已经部署好的服务**：它生成配置并检查接线，不部署任何组件。
+
 | 需要什么 | 说明 |
 |---|---|
-| Docker 和 Docker Compose **v2.23 以上** | 演示用的是文档里的参考 Compose 文件 [`docs/run/docker-compose.yml`](run/docker-compose.yml)。它用 `secrets: { environment: ... }` 从环境变量取凭据，v2.23 才支持这种写法。用 `docker compose version` 查看版本。keel-stack 自己不启动容器；其他运行方式见 [怎么运行](notification-hub-run.md) |
-| 能拉取 `ghcr.io/brizenchi/keel-stack-relay` | relay 镜像是私有的，和仓库可见性一致。先执行 `docker login ghcr.io`，用 GitHub 用户名加一个有 `read:packages` 权限的 token 登录 |
-| Python 3.10 以上，加上 PyYAML | keel-stack CLI 用 |
-| 一台能被公网访问的机器，或者一条隧道 | 只有接真实服务商时才需要：Sentry、Stripe 和邮件 Worker 要能访问到 alert-relay。本地演示不需要。隧道可以用 `cloudflared tunnel --url http://localhost:9095` 或 `ngrok http 9095` |
-| 飞书群机器人的 webhook | 获取步骤见下文 |
+| 已经部署好的组件 | 二选一：<br>• **A. 自己部署**：Prometheus、Alertmanager、blackbox_exporter、alert-relay，用 Docker、Dokploy、Kubernetes 或其他方式都可以。版本参考：[`prom/prometheus:v2.55.1`](https://hub.docker.com/r/prom/prometheus)、[`prom/alertmanager:v0.27.0`](https://hub.docker.com/r/prom/alertmanager)、[`prom/blackbox-exporter:v0.25.0`](https://hub.docker.com/r/prom/blackbox-exporter)、`ghcr.io/brizenchi/keel-stack-relay:0.7.0`。对接要点见 [对接已部署的组件](notification-hub-run.md)。<br>• **B. Grafana Cloud 免费版**：Prometheus 和 Alertmanager 由 Grafana Cloud 托管，你只需要运行 Grafana Alloy（[`grafana/alloy:v1.5.1`](https://hub.docker.com/r/grafana/alloy)）和 alert-relay |
+| 能拉取 relay 镜像 | `ghcr.io/brizenchi/keel-stack-relay` 是私有镜像。先用 GitHub 用户名和一个有 `read:packages` 权限的 token 执行 `docker login ghcr.io` |
+| Python 3.10 以上，加上 PyYAML | keel-stack CLI 需要 |
+| 公网地址或隧道 | 接真实服务商时需要，用 B 方式演示时也需要：服务商和 Grafana Cloud 要能访问到 alert-relay。可以用 `cloudflared tunnel --url http://localhost:9095` 或 `ngrok http 9095` |
+| 飞书群机器人的 webhook | 获取方法见下文 |
 
 **拿到飞书机器人 webhook：**
 
 1. 打开飞书群，进入 **设置 → 群机器人 → 添加机器人 → 自定义机器人**。
-2. 填好名字，复制得到的 webhook 地址，形如 `https://open.feishu.cn/open-apis/bot/v2/hook/xxxx`。
-3. 可选：在 **安全设置** 里勾选"签名校验"，复制密钥。它就是 `sign_secret`，对应示例里的 `FEISHU_SIGN_SECRET_P0`。
+2. 复制 webhook 地址，形如 `https://open.feishu.cn/open-apis/bot/v2/hook/xxxx`。
+3. 可选：在 **安全设置** 里勾选"签名校验"，复制得到的密钥，它就是 `sign_secret`。
 
-建议建三个群，分别给 P0、P1、P2 用。只想快速试一下的话，三个变量填同一个 webhook 也可以。
+建议建三个群，分别给 P0、P1、P2 用。只想快速试一下，三个变量填同一个 webhook 也可以。
 
 **安装 keel-stack**（私有仓库，需要有访问权限）：
 
 ```bash
 git clone https://github.com/brizenchi/keel-stack.git
-cd keel-stack && git checkout v0.6.0
+cd keel-stack && git checkout v0.7.0
 ./install.sh                      # 安装到 ~/.local/bin/keel-stack
-keel-stack --version              # keel-stack 0.6.0
+keel-stack --version              # keel-stack 0.7.0
 ```
 
 ---
 
-## 2. 10 分钟本地演示（不需要任何服务商账号）
+## 2. 10 分钟演示（不需要任何服务商账号）
 
-演示里有一个假的 Supabase：它的指标由你自己 PUT 进 alert-relay。假的 Sentry 事件用 curl 发送。除此之外，Prometheus → Alertmanager → alert-relay → 飞书这条链路和正式部署完全一样。
+演示里有一个假的 Supabase：它的指标由你 PUT 进 alert-relay。还有用 curl 发送的假 Sentry 事件。除此之外，链路和正式使用完全一样：Prometheus（或 Grafana Cloud）→ Alertmanager → alert-relay → 飞书。
 
 ### 2.1 准备
 
 ```bash
 mkdir -p ~/hub-demo && cd ~/hub-demo
 cp <keel-stack 仓库>/examples/notification-hub/demo/stack.yml .
-cp <keel-stack 仓库>/docs/run/docker-compose.yml .          # 参考 Compose：keel-stack 不生成它，这里拿来直接用
-cat > .env <<EOF
+cat > .env <<ENV
 ALERT_RELAY_WEBHOOK_TOKEN=$(openssl rand -hex 16)
 ALERT_WEBHOOK_P0_PROD=https://open.feishu.cn/open-apis/bot/v2/hook/你的P0群
 ALERT_WEBHOOK_P1_OPS=https://open.feishu.cn/open-apis/bot/v2/hook/你的P1群
 ALERT_WEBHOOK_P2_DIGEST=https://open.feishu.cn/open-apis/bot/v2/hook/你的P2群
-EOF
+ENV
+keel-stack build                  # 生成 generated/hub/；本次需要的镜像、挂载和密钥见 generated/hub/RUNNING.md
 ```
 
-`ALERT_RELAY_WEBHOOK_TOKEN` 是随机生成的，保护 relay 的所有接收端点。`.env` 只在本机保存，不要提交到仓库。
+`ALERT_RELAY_WEBHOOK_TOKEN` 是随机生成的，用来保护 relay 的所有接收端点。`.env` 不要提交到仓库。
 
-### 2.2 生成并启动
+### 2.2 接到已部署的组件
+
+**A. 自己部署的组件。**
+
+1. 在 `stack.yml` 里写上组件之间互相访问的地址，然后重新 `keel-stack build`：
+
+   ```yaml
+   hub:
+     endpoints: { alertmanager: "<Alertmanager 地址>:9093", relay: "<relay 地址>:9095", probe: "<blackbox 地址>:9115" }
+     admin: { prometheus_url: "http://<可访问的地址>:9090", alertmanager_url: "http://...:9093", relay_url: "http://...:9095" }
+   ```
+
+2. 按 [对接已部署的组件 §2](notification-hub-run.md#2-每个组件要用哪些生成文件) 把文件交给各组件：
+   - Prometheus 用 `prometheus/`；
+   - Alertmanager 用 `alertmanager/alertmanager.yml`，另外要有 `relay_token` 文件；
+   - blackbox 用 `blackbox/blackbox.yml`；
+   - alert-relay 用 `relay/config.json`，并设置 `.env` 里的变量。
+3. 执行 `keel-stack build --reload`（Prometheus 要开 `--web.enable-lifecycle`），或者自己重启这几个组件。
+
+**B. Grafana Cloud 免费版。**
+
+1. 注册 Grafana Cloud，在 stack 详情页拿到 Prometheus 和 Alertmanager 的地址、User，再建一个 Access Policy token。`.env` 里要填的变量见 [§3.8](#38-grafana-cloud-部署)。
+2. 在 `stack.yml` 里设置：
+   - `hub.target: grafana-cloud`；
+   - `hub.public_url` 写 relay 的公网地址（可以用隧道）；
+   - `hub.endpoints.relay` 写 Alloy 访问 relay 的地址。
+
+   然后执行：
+
+   ```bash
+   keel-stack build
+   keel-stack deploy --yes           # 上传规则和 Alertmanager 配置
+   ```
+
+3. 运行 Grafana Alloy（挂载 `alloy/config.alloy`）和 alert-relay。relay 额外设置 `ALERTMANAGER_URL`、`ALERTMANAGER_USERNAME`、`ALERTMANAGER_PASSWORD`，见 [对接已部署的组件 §6](notification-hub-run.md#6-grafana-cloud)。
+
+**检查接线：**
 
 ```bash
-keel-stack build                  # 生成 generated/hub/：各组件的原生配置（不含 Compose）
-docker login ghcr.io              # 第一次需要：relay 镜像是私有的
-docker compose --env-file .env up -d
-keel-stack doctor                 # 每级告警有没有出口、每个项目和服务商接上没有
+keel-stack doctor                 # 每级出口 ✅；组件可达；规则已加载；路由已合并；relay 配置是最新的
 ```
 
-`doctor` 应该显示三个出口都是 ✅，组件 alert-relay、alertmanager、prometheus 也都是 ✅。刚启动时，`supabase-demo` 的抓取状态可能显示 `pending`，等 15 秒就会变成 `up`。
+下面的命令假设 relay 地址是 `http://localhost:9095`，换成你的 relay 地址即可。
 
 ### 2.3 看到每一种卡片
 
@@ -155,9 +190,7 @@ keel-stack verify --yes --flush-digest     # 依次发 P0 / P1 / P2 测试告警
 
 ### 2.4 结束演示
 
-```bash
-docker compose --env-file .env down -v    # -v 同时删除数据卷（Prometheus、Alertmanager、relay 状态）
-```
+演示数据只存在 relay 的 demo 端点里。在 `stack.yml` 里删掉 `supabase-demo` 资源（或者整个 demo 配置），重新 build 并重载即可。用 Grafana Cloud 的话，删除规则命名空间 `keel-stack-hub`。
 
 ---
 
@@ -190,18 +223,15 @@ cp generated/hub/.env.example .env  # 逐项填值，不用的留空
 cloudflared tunnel --url http://localhost:9095     # 把打印出来的 https 地址填到 hub.public_url，然后重新 build
 ```
 
-**把组件跑起来。** 按 [怎么运行](notification-hub-run.md) 选一种方式：参考 Compose、Dokploy、已有的 Prometheus/Alertmanager，或者 Kubernetes。用参考 Compose 的话：
+**接到已部署的组件。** 按 [对接已部署的组件](notification-hub-run.md) 操作：
+- 在 `hub.endpoints` 和 `hub.admin` 里写好各组件的地址；
+- 把 `generated/hub/` 里的文件交给对应组件；
+- 拉取用的密钥（比如 Supabase 的 secret key）做成文件，放在 `hub.secrets_dir` 下，文件名见 `generated/hub/RUNNING.md`；
+- relay 需要 `.env` 里的全部变量。
 
-```bash
-cp <keel-stack 仓库>/docs/run/docker-compose.yml .
-docker compose --env-file .env up -d          # 用了 Upstash / Resend 时加 --profile json
-```
+接好之后，`curl https://hub.你的域名/healthz` 应该返回 `{"status": "ok", ...}`，`keel-stack doctor` 应该全部是 ✅。
 
-拉取需要的密钥（比如 Supabase 的 secret key）要加到 Compose 的 `secrets:` 下，清单见 `generated/hub/RUNNING.md`。
-
-跑起来之后，`curl https://hub.你的域名/healthz` 应该返回 `{"status": "ok", ...}`。
-
-**以后每次改了 `stack.yml` 或 `.env`：** 执行 `keel-stack build`，然后用 `docker compose --env-file .env up -d --force-recreate` 让新配置生效。只有规则变了的话，`curl -X POST localhost:9090/-/reload` 就够了。下文写"重新生效"指的就是这一步。
+**以后每次改了 `stack.yml`：** 执行 `keel-stack build --reload`。它会调用 Prometheus、Alertmanager 和 relay 的 `/-/reload`，需要显式开启：用 `--reload` 参数，或者在 `stack.yml` 里设 `hub.admin.reload: true`。改了 `.env` 的话，要重启 relay。下文写"重新生效"指的就是这一步。
 
 ### 3.2 Supabase：指标和通知邮件
 
@@ -209,9 +239,9 @@ docker compose --env-file .env up -d          # 用了 Upstash / Resend 时加 -
 
 1. 打开 Supabase Dashboard → 你的项目 → **Project Settings → API Keys**，复制 **secret key**（以 `sb_secret_` 开头）。旧项目用 `service_role` key。
 2. 在 `.env` 里写 `SUPABASE_MAIN_SECRET_KEY=sb_secret_...`，并在 `stack.yml` 里填好 `resources.supabase-main.project_ref`。project ref 是项目 URL 里那 20 位小写字母。
-3. 在 Compose 的 `secrets:` 下加 `supabase_main_secret_key: { environment: SUPABASE_MAIN_SECRET_KEY }`，并把它列到 `prometheus` 服务的 `secrets` 里。执行 `keel-stack build`，然后重新生效。打开 `http://localhost:9090/targets`，`hub/supabase-main` 应该是 **UP**。
+3. 把 secret key 写进 Prometheus 能读到的文件 `<secrets_dir>/supabase_main_secret_key`（文件名见 `RUNNING.md`）。执行 `keel-stack build`，然后重新生效。打开 `http://localhost:9090/targets`，`hub/supabase-main` 应该是 **UP**。
 
-> ⚠️ **风险说明。** Supabase 的 Metrics API 只接受 secret key，而 secret key 拥有项目 API 的完整权限。keel-stack 只把它放在中枢的 `.env` 里，以 Compose secret 的形式交给 Prometheus，不会写进任何生成的文件。请限制这台机器的访问权限；key 泄露时，到 Supabase 后台轮换。
+> ⚠️ **风险说明。** Supabase 的 Metrics API 只接受 secret key，而 secret key 拥有项目 API 的完整权限。它只放在你自己的环境里：`.env` 和 Prometheus 读取的密钥文件。keel-stack 不会把它写进任何生成的文件。请限制这台机器的访问权限；key 泄露时，到 Supabase 后台轮换。
 >
 > 不想给 key 也可以：删掉 `credentials`，keel-stack 会给出警告并关闭拉取，只用下面的邮件推送。
 >
@@ -387,7 +417,7 @@ Alloy、exporter 和 relay 要你自己运行，写法见 [怎么运行 §5](not
 | 看接线状况 | `keel-stack doctor`：每级出口是否可用、每个服务商拉取和推送的状态、组件是否在线。`--offline` 不访问运行中的服务；`--json` 输出机器可读格式；`--fail-on missing` 有问题时退出码为 1，适合放进 CI |
 | 演练每级出口 | `keel-stack verify --yes`，加 `--severity P0` 只测一级，加 `--flush-digest` 让 P2 立刻发送 |
 | 静默 | `keel-stack silence add alertname=SupabaseDiskUsageHigh resource=supabase-main --for 2h --comment "扩容中"`；查看用 `keel-stack silence list`；取消用 `keel-stack silence expire <id>`。也可以在 Alertmanager 界面 `http://localhost:9093` 里操作。注意：Prometheus 和 Alertmanager 只监听本机 127.0.0.1，远程查看请用 SSH 端口转发 |
-| 改阈值 | 在 `resources.<名字>.pull` 里写 `disk: { P1: 0.85, P0: 0.97, for: 10m }`；拨测类的阈值写在 `hub.probe_signals`，比如 `slow: { P2: 3 }`。改完执行 `keel-stack build`，然后重新生效（[§3.1](#31-从示例开始)） |
+| 改阈值 | 在 `resources.<名字>.pull` 里写 `disk: { P1: 0.85, P0: 0.97, for: 10m }`；拨测类的阈值写在 `hub.probe_signals`，比如 `slow: { P2: 3 }`。改完执行 `keel-stack build --reload`（[§3.1](#31-从示例开始)） |
 | 关掉某个信号 | `pull: { disk: false }` |
 | 加项目 | 在 `projects` 下加一项（`tier`、`probes`、`heartbeats`、`aliases`），然后重新 build、重新生效。另一种方式是在 `stack.yml` 里写 `health_sources: [../*/ops/health.yml]`，自动发现 keel 生成的 `health.yml`，读取其中的 tier、探测地址和心跳；`projects` 里已有的项目以 `projects` 为准 |
 | 几个项目共用一个资源 | 资源在 `resources` 里只写一次，用 `used_by: [a, b, c]` 列出使用它的项目；卡片上会显示"影响项目" |
@@ -428,7 +458,7 @@ hub:
 4. **relay 发出去了吗？** 先看日志：
 
    ```bash
-   docker compose --env-file .env logs -f alert-relay
+   docker logs -f <relay 容器名>       # 或者看你的平台上 relay 的日志
    ```
 
    发送失败时日志里有 `delivery failed route=... channel=...: ...`。常见原因：
@@ -447,10 +477,9 @@ hub:
 **升级：**
 
 ```bash
-cd <keel-stack 仓库> && git fetch && git checkout v0.6.x && ./install.sh
-cd ~/acme-hub && keel-stack build
-# 把 docker-compose.yml 里 relay 的镜像标签改成新版本（和 generated/hub/RUNNING.md 一致），然后：
-docker compose --env-file .env pull && docker compose --env-file .env up -d     # relay 状态在数据卷里，不会丢
+cd <keel-stack 仓库> && git fetch && git checkout v0.7.x && ./install.sh
+cd ~/acme-hub && keel-stack build --reload
+# relay 镜像升级到 generated/hub/RUNNING.md 里写的版本（在你的部署方式里改镜像标签）；状态在持久卷里，不会丢
 ```
 
 CHANGELOG 里会写明不兼容的改动。生成的文件不要手工修改，每次 build 都会覆盖。CI 里可以用 `keel-stack build --check` 发现没有提交的生成结果漂移。
@@ -458,8 +487,7 @@ CHANGELOG 里会写明不兼容的改动。生成的文件不要手工修改，�
 **卸载：**
 
 ```bash
-docker compose --env-file .env down       # 停止
-docker compose --env-file .env down -v    # 同时删除数据：Prometheus、Alertmanager 静默记录、relay 的汇总缓冲和心跳
+# 在你的 Prometheus / Alertmanager 里移除 hub 的规则、抓取任务、receiver 和路由，停掉 relay，然后：
 rm -rf generated/hub
 ```
 

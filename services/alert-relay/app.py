@@ -13,6 +13,7 @@ Notification hub endpoints (docs/notification-hub.md):
   GET|POST /heartbeat/<name> scheduled job check-in (exported as keel_heartbeat_last_seen_timestamp_seconds)
   POST /webhook/watchdog     always-firing Watchdog alert -> outbound dead-man's-switch ping
   POST /digest/flush         send the P2 digest now; GET /digest shows what is buffered
+  POST /-/reload             re-read the config file (keel-stack build --reload)
   GET|PUT /demo/metrics/<n>  demo metric source (only with "demo": true)
   IMAP polling (ingest.imap) feeds the same path as /ingest/email
 Routes may fan out to several channels (feishu, slack, telegram, discord, webhook).
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import collections
 import datetime
+import hashlib
 import hmac
 import base64
 import http.server
@@ -100,12 +102,20 @@ def load_config() -> dict[str, Any]:
         "ingest": {"alertmanager_url": "", "mappings": [], "lookups": {}},
         "heartbeats": {},
     }
+    CONFIG_STATE["sha256"] = ""
     if cfg_path and os.path.isfile(cfg_path):
-        with open(cfg_path, "r", encoding="utf-8") as fh:
-            loaded = json.load(fh)
+        with open(cfg_path, "rb") as fh:
+            raw = fh.read()
+        loaded = json.loads(raw.decode("utf-8"))
         if isinstance(loaded, dict):
             base.update(loaded)
+        # `keel-stack doctor` compares this with the sha256 of the generated relay/config.json
+        CONFIG_STATE["sha256"] = hashlib.sha256(raw).hexdigest()
+    CONFIG_STATE["loaded_at"] = time.time()
     return base
+
+
+CONFIG_STATE: dict[str, Any] = {"sha256": "", "loaded_at": 0.0}
 
 
 def parse_iso_timestamp(ts_str: str) -> float:
@@ -811,6 +821,7 @@ def make_handler(cfg: dict[str, Any]) -> type[http.server.BaseHTTPRequestHandler
                         "provider": cfg.get("provider", "feishu"),
                         "uptime_seconds": round(time.time() - START_TIME, 2),
                         "deliveries_processed": total,
+                        "config_sha256": CONFIG_STATE.get("sha256", ""),
                     },
                 )
                 return
@@ -913,12 +924,23 @@ def make_handler(cfg: dict[str, Any]) -> type[http.server.BaseHTTPRequestHandler
             if path.startswith("/heartbeat/"):
                 self._heartbeat(path)
                 return
-            hub_paths = path.startswith("/ingest/") or path in ("/webhook/watchdog", "/digest/flush") or (path.startswith("/demo/metrics/") and cfg.get("demo"))
+            hub_paths = path.startswith("/ingest/") or path in ("/webhook/watchdog", "/digest/flush", "/-/reload") or (path.startswith("/demo/metrics/") and cfg.get("demo"))
             if path not in ("/webhook/alertmanager", "/webhook/grafana", "/webhook/sentry") and not hub_paths:
                 self._send_json(404, {"error": "not found"})
                 return
             if not authorized(self):
                 self._send_json(401, {"error": "unauthorized"})
+                return
+            if path == "/-/reload":
+                # Re-read ALERT_RELAY_CONFIG in place (keel-stack build --reload); state is kept.
+                try:
+                    fresh = load_config()
+                except (OSError, ValueError) as exc:
+                    self._send_json(500, {"ok": False, "error": f"config not reloaded: {exc}"})
+                    return
+                cfg.clear()
+                cfg.update(fresh)
+                self._send_json(200, {"ok": True, "config_sha256": CONFIG_STATE.get("sha256", "")})
                 return
             if path == "/digest/flush":
                 self._send_json(200, send_digest(cfg, reason="manual"))

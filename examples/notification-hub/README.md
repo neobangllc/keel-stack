@@ -10,8 +10,8 @@ How to use it, step by step (Chinese): [`docs/notification-hub-quickstart.md`](.
 
 ```bash
 keel-stack build --config examples/notification-hub/demo/stack.yml   # -> examples/notification-hub/demo/generated/hub/
-# keel-stack generates configs only; run them e.g. with the reference compose (docs/notification-hub-run.md):
-cp docs/run/docker-compose.yml examples/notification-hub/demo/ && cd examples/notification-hub/demo && docker compose --env-file .env up -d
+# keel-stack generates configs only; mount / merge them into your already-deployed components:
+# see docs/notification-hub-run.md, then: keel-stack build --reload && keel-stack doctor
 ```
 
 CI builds both examples, for both deploy targets, and validates the output with `promtool`, `amtool` and `blackbox_exporter`. The checks are in `tests/upstream_validate.py` and `tests/test_hub.py`.

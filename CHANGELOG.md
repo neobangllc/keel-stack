@@ -2,6 +2,63 @@
 
 All notable changes to `keel-stack` are documented in this file.
 
+## [0.7.0] - 2026-12-24
+
+**Breaking: keel-stack only connects services you already run.** It contains no Docker Compose and no deployment of any kind. You deploy Prometheus (or VictoriaMetrics / Mimir), Alertmanager, the exporters and alert-relay however you like, or you use Grafana Cloud. keel-stack generates their configuration, checks that they use it, and keeps wiring hosted providers (`plan` / `apply`).
+
+Removed:
+- **Commands:** `keel-stack init`, `sync`, `up`, `down` and `status`. They now print a migration hint and exit with code 2.
+- **The self-hosted observability stack they rendered:**
+  - presets (`minimal`, `full-oss`, `cloud-hybrid`, `saas-pg-redis`, `secure-ingress`);
+  - the OpenTelemetry Collector, VictoriaMetrics / vmalert, Prometheus, Loki, Tempo, Jaeger, ClickHouse, GlitchTip, Uptime Kuma, cAdvisor, the postgres / redis exporters and the Caddy ingress;
+  - the Grafana provisioning and the four bundled dashboards (`keel_stack/renderers/`, `keel_stack/dashboards/`).
+- **stack.yml keys** `presets`, `network`, `ingress`, `otel`, `grafana`, `metrics`, `traces`, `logs`, `errors`, `probes`, `collectors` and `extensions`. They are now rejected with a pointer to these notes.
+- **The language starters** (`starters/go`, `node-ts`, `python`, and the Compose app snippet) and the old self-hosted examples (`examples/{minimal,full-oss,cloud-hybrid,saas-pg-redis}.stack.yml`, `examples/keel-alert-rules.sample.yml`, the root `stack.yml` and `.env.example`).
+- **Docs:** `docs/architecture.md`, `docs/providers.md`, `docs/operations.md`, `docs/saas-onboarding.md`, and the reference `docs/run/docker-compose.yml` added in 0.6.0.
+- **Health engine:**
+  - `doctor` no longer infers the `keel-stack` provider from the self-hosted stack;
+  - an explicit `keel-stack` provider now means "covered by the notification hub" and is reported as `unverified`, pointing at the hub report;
+  - `services[].keel_alert_rules` is ignored, with a warning.
+- The legacy `services/alert-relay/Dockerfile` build context is gone. `services/alert-relay/Dockerfile` is now the published image's Dockerfile (formerly `Dockerfile.release`).
+
+Changed / added:
+- **`keel-stack check`** now only validates `stack.yml`: the schema, the health declarations and the hub block. It writes nothing.
+- **New docs:** `docs/notification-hub-run.md` is rewritten as "connecting already-deployed components". It covers:
+  - which generated file each component mounts or merges, and which secrets and environment variables it needs;
+  - how to reload each component;
+  - the doctor checks;
+  - connection notes for Dokploy, Kubernetes and an existing Prometheus.
+- **The quickstart demo** assumes components are already deployed (with official image references), or uses the Grafana Cloud free tier.
+- **`keel-stack build --reload`** (or `hub.admin.reload: true`) calls `/-/reload` on Prometheus, Alertmanager and alert-relay. It is opt-in.
+- **`hub.admin`** sets `prometheus_url`, `alertmanager_url` and `relay_url`: where keel-stack reaches the running components for `doctor`, `verify`, `silence` and reload.
+- **`keel-stack doctor`** (hub) now checks, besides reachability and exits:
+  - the hub rules are loaded in Prometheus and match `generated/hub`;
+  - the `hub/*` scrape jobs are configured;
+  - Alertmanager has the hub receivers, sub-routes and inhibit rules (this works for configs merged into an existing Alertmanager);
+  - the relay runs the current `relay/config.json`.
+- **alert-relay:** `POST /-/reload` re-reads the config file and keeps state. `/healthz` reports `config_sha256`.
+- `tests/upstream_validate.py` validates only the hub output. otelcol-contrib is no longer installed.
+- **CI:**
+  - the `hub-e2e` job runs against components stood up by a test-only `tests/e2e/docker-compose.yml`;
+  - it also exercises `build --reload` and `doctor --fail-on missing`;
+  - the relay image is smoke-tested from `services/alert-relay/Dockerfile`.
+- **Relay image:** `ghcr.io/brizenchi/keel-stack-relay:0.7.0` (amd64 and arm64, private like the repository).
+
+Migrating from 0.6.0 or earlier:
+1. **If you used `sync` / `up` (self-hosted stack):** keel-stack no longer manages it.
+   - To keep what is running, stop managing it with keel-stack. The last rendered `generated/` files keep working on their own.
+   - Otherwise deploy your own Prometheus / Alertmanager / exporters and describe your services in the notification hub (`hub:` / `resources:` / `projects:`). See `docs/notification-hub-quickstart.md`.
+   - Remove the removed keys from `stack.yml`. `keel-stack check` lists them.
+2. **If you used the 0.6.0 reference Compose:**
+   - Keep running it as your own deployment file; it is no longer maintained here.
+   - Add `hub.admin` URLs if keel-stack does not run on the same host.
+   - Use `keel-stack build --reload` to apply changes.
+3. **If you used only hosted providers (Sentry / Better Stack / Feishu):**
+   - Nothing changes for `plan` / `apply` / `doctor --health` / `verify --health`.
+   - Run alert-relay from the published image instead of `keel-stack up` (`docs/startup-quickstart.md` §4).
+   - The legacy `/webhook/sentry` path routes by Sentry level, because per-service tier routing came from the removed `sync` config. Use the hub's `/ingest/sentry` for tiers, grouping and silences.
+4. **If you set `providers.*: keel-stack`:** it stays valid, but `doctor --health` now reports it as covered by the notification hub (`unverified`) and you check it with the hub `doctor`.
+
 ## [0.6.0] - 2026-12-24
 
 **Breaking: keel-stack no longer runs the notification hub's containers.** `keel-stack build` now generates only the native config of each component. You run the components yourself, and [`docs/notification-hub-run.md`](docs/notification-hub-run.md) gives reference setups for:
@@ -31,7 +88,7 @@ Fixed:
 
 Migrating from 0.5.0:
 1. Upgrade keel-stack and run `keel-stack build`. In `stack.yml`, replace `hub.target: compose` with `self-hosted` (optional; it still works with a warning).
-2. Copy [`docs/run/docker-compose.yml`](docs/run/docker-compose.yml) next to `stack.yml`.
+2. Copy `docs/run/docker-compose.yml` (removed in 0.7.0) next to `stack.yml`.
    - If you used provider credentials, add the secrets listed in `generated/hub/RUNNING.md` to its `secrets:` block.
    - It reads the same `.env` as before.
 3. `docker login ghcr.io`, then `docker compose --env-file .env up -d` (add `--profile json` for Upstash / Resend / json resources). The data volumes have new names, so silences and the P2 buffer start empty once.

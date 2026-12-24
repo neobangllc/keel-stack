@@ -1,63 +1,40 @@
-# Configuration Reference (`stack.yml`)
+# Configuration and CLI reference
 
-`keel-stack` uses a single declarative configuration file at the repository root: `stack.yml`, validated by the Draft-07 JSON Schema at [`.keel-stack/schema.json`](../.keel-stack/schema.json).
+keel-stack reads one `stack.yml`. It has two independent parts:
 
-Add this comment to line 1 of `stack.yml` for IDE autocompletion and inline validation:
+- **Health engine** (`providers`, `services`, `health_sources`, `credentials`, `notify`): which hosted provider covers each capability per service. Used by `plan`, `apply`, `doctor --health` and `verify --health`. Fields are documented in [health-contract.md](health-contract.md).
+- **Notification hub** (`hub`, `resources`, `projects`): generates the configuration for your already-deployed Prometheus, Alertmanager, exporters and alert-relay. Used by `build`, `doctor`, `verify`, `silence`, `digest` and `deploy` (Grafana Cloud upload). The field reference is in [notification-hub-quickstart.md §7](notification-hub-quickstart.md#7-stackyml-字段参考); connecting components is covered in [notification-hub-run.md](notification-hub-run.md).
 
-```yaml
-# yaml-language-server: $schema=.keel-stack/schema.json
-version: 1
-```
+The machine-readable schema is [`.keel-stack/schema.json`](../.keel-stack/schema.json). Credentials are only `${VAR}` references.
 
-## Built-In Presets
+## Top-level keys
 
-Presets are applied in order before explicit overrides in `stack.yml`:
+| Key | Purpose |
+|---|---|
+| `version` | Always `1` |
+| `name` | Team / stack name |
+| `providers` | Stack-wide provider per capability (`errors`, `uptime`, `heartbeat`, `deploy_markers`, `notify`) |
+| `services` | Inline service declarations or `health_file` references |
+| `health_sources` | Files, directories or globs of keel-generated `health.yml` |
+| `credentials` | Rename the environment variable behind a credential (`${VAR}` only) |
+| `notify` | Legacy direct notification routes (route name -> webhook variable) used by `notify-test`, the health engine and alert-relay's `/webhook/sentry` |
+| `hub`, `resources`, `projects` | Notification hub |
 
-| Preset | Footprint | What it enables |
-| --- | --- | --- |
-| `minimal` | Smallest local stack | OTel Collector + VictoriaMetrics + vmalert + Alertmanager + Loki + Grafana + cAdvisor (service containers) + Blackbox + Feishu `alert-relay` |
-| `full-oss` | Full local OSS stack | Everything in `minimal` + Tempo (7d) + GlitchTip (web, worker, Postgres, Redis) |
-| `cloud-hybrid` | 1C2G | Local OTel Collector (cardinality guard, PII scrub, tail sampling) + Grafana, with storage slots pointed at external OTLP/SaaS endpoints |
-| `saas-pg-redis` | Add-on | Enables `postgres_exporter`, `redis_exporter`, and Cron/Worker heartbeat stale alerting |
-| `secure-ingress` | Add-on | Enables Caddy reverse proxy with automatic HTTPS + Bearer token auth for OTLP & PromQL |
+Keys of the removed self-hosted stack (`presets`, `network`, `ingress`, `otel`, `grafana`, `metrics`, `traces`, `logs`, `errors`, `probes`, `collectors`, `extensions`) are rejected with a pointer to the v0.7.0 migration notes in the [CHANGELOG](../CHANGELOG.md).
 
-## Top-Level Sections
+## Commands
 
-- **`version`**: Must be `1`.
-- **`name`**: Project identifier (used as Docker Compose project name).
-- **`presets`**: List of built-in presets to compose. Leave it out (or write `presets: []`) and declare `providers:` without any self-hosted slot (`metrics`, `traces`, `logs`, `errors`, `probes`, `grafana`, `otel`, `collectors`, `ingress`) to run in **hosted-only mode**: `keel-stack sync` then renders only alert-relay (its Compose service, config and build context) and the health catalog. A stack.yml with neither `presets` nor `providers` still defaults to `minimal`.
-- **`network`**:
-  - `bind_address` (default `127.0.0.1`): Host interface for local ports. Setting `0.0.0.0` without Caddy is flagged by `keel-stack check`.
-  - `docker_network` (default `keel-stack-net`) & `external_network` (default `false`).
-  - `public_grafana_url`, `public_promql_url`, `public_otlp_url`: Public URLs used in deep links and `keel-stack status`.
-- **`ingress`**:
-  - `provider`: `none` | `caddy`
-  - `domain`, `tls_email`, `auth_otlp`, `auth_promql`, `expose_alert_relay_healthz`, `mem_limit`
-- **`otel`**:
-  - `mem_limit` (default `512m`), `memory_limiter_mib` (default `384`, must be `< mem_limit`)
-  - `cardinality_guard`: `{ enabled: true, drop_attributes: [...] }`
-  - `pii_scrub`: `{ enabled: true, redact_keys: [...] }`
-  - `tail_sampling`: `{ enabled: true, decision_wait: 10s, slow_threshold_ms: 1000, normal_sample_percentage: 10 }`
-- **`metrics` / `traces` / `logs` / `errors` / `probes` / `notify`**: See [Providers Guide](providers.md).
-- **`collectors`**:
-  - `cadvisor`, `postgres`, `redis`, `cron_heartbeat`, `cron_max_age_seconds` (`node_exporter` is deprecated and ignored: host monitoring is out of scope)
-- **`services`**: List of onboarded SaaS services (`name`, `health_url`, `ready_url`, `metrics_scrape_target`, `alert_route`, `runbook_url`, `keel_alert_rules`, `slo`).
-- **`health_sources`**: health.yml files from many service repos at once (files, directories or globs relative to `stack.yml`, e.g. `../services/*/ops/health.yml`). Every file found becomes a managed service; files that are missing or have the wrong format version are skipped and listed by `keel-stack plan`. See [health contract §1](health-contract.md#1-where-a-declaration-lives).
-- **`extensions`**:
-  - `extra_scrape_configs`: Extra Prometheus/VictoriaMetrics scrape jobs
-  - `extra_alert_rules_dirs`: Directories of custom `*.yml` alert rule files
-  - `extra_dashboards_dirs`: Directories of custom Grafana `*.json` dashboards
-  - `extra_otel_exporters` & `extra_otel_pipelines`: Custom OTel Collector exporters attached to `metrics`/`traces`/`logs` pipelines
-  - `extra_compose_files`: Additional Compose override files passed automatically by `keel-stack up` / `down` / `check`
+| Command | What it does |
+|---|---|
+| `keel-stack check [--strict]` | Validates `stack.yml`: the schema, the health declarations and the hub block. Writes nothing |
+| `keel-stack build [--check] [--reload]` | Notification hub: writes native configs to `generated/hub/`. `--check` fails on drift. `--reload` calls `/-/reload` on Prometheus, Alertmanager and alert-relay (also enabled by `hub.admin.reload`) |
+| `keel-stack doctor [--offline] [--json] [--fail-on missing]` | With `hub:` it checks the hub: every severity has an exit, components are reachable, rules are loaded, Alertmanager routes are merged, the relay config is current, and provider coverage. `--health` runs the L0-L3 service checkup instead |
+| `keel-stack verify [--yes]` | With `hub:` it sends one drill alert per severity. `--health` runs the provider verification (test error / card / incident) instead |
+| `keel-stack silence add\|list\|expire` | Alertmanager silences |
+| `keel-stack digest show\|flush` | The relay's P2 digest buffer |
+| `keel-stack deploy [--yes]` | `grafana-cloud` target only: uploads rules and the Alertmanager config. Never starts containers |
+| `keel-stack plan` / `apply [--yes] [--prune]` | Hosted provider wiring (Sentry, Better Stack) |
+| `keel-stack notify-test [--route p0_prod] [--dry-run]` | Sends a test card to a legacy `notify` route |
+| `keel-stack setup sentry-feishu` | Deprecated alias of `plan` / `apply --provider sentry` |
 
-## CLI Commands
-
-| Command | Purpose |
-| --- | --- |
-| `keel-stack init [--preset ...] [--name ...] [--force]` | Create `stack.yml` & `.env.example`, then run `sync` |
-| `keel-stack sync [--check]` | Validate `stack.yml` and deterministically render `generated/` (`--check` fails on drift) |
-| `keel-stack up [--profile ...] [--no-detach]` | Verify zero drift and launch Docker Compose stack |
-| `keel-stack down [--volumes]` | Stop stack (optionally removing volumes) |
-| `keel-stack check [--live] [--strict]` | Validate schema, guardrails, rendered YAML/JSON, `docker compose config`, and optional live smoke checks |
-| `keel-stack notify-test [--route ...] [--dry-run]` | Send a live test card through the reliable notifier |
-| `keel-stack status [--json]` | Show active slots, retention, drift, endpoints, and Docker runtime status |
+`init`, `sync`, `up`, `down` and `status` were removed in v0.7.0. They print a migration hint and exit with code 2.

@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 # Download pinned upstream binaries used by tests/upstream_validate.py to check
 # rendered configs with the same versions as the images in generated Compose.
-# Versions MUST match the image tags in keel_stack/ (upstream_validate.py
-# fails on mismatch). Usage: tests/install_upstream_tools.sh <dest-bin-dir>
+# Versions MUST match the pinned images in keel_stack/hub/images.py
+# (upstream_validate.py fails on mismatch). Usage: tests/install_upstream_tools.sh <dest-bin-dir>
 set -euo pipefail
 
 DEST="${1:?usage: install_upstream_tools.sh <dest-bin-dir>}"
 PROMETHEUS_VERSION="2.55.1"     # prom/prometheus:v2.55.1
 ALERTMANAGER_VERSION="0.27.0"   # prom/alertmanager:v0.27.0
 BLACKBOX_VERSION="0.25.0"       # prom/blackbox-exporter:v0.25.0
-OTELCOL_VERSION="0.114.0"       # otel/opentelemetry-collector-contrib:0.114.0
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) OS=linux; ARCH=amd64 ;;
@@ -57,8 +56,5 @@ fetch "https://github.com/prometheus/alertmanager/releases/download/v${ALERTMANA
 fetch "https://github.com/prometheus/blackbox_exporter/releases/download/v${BLACKBOX_VERSION}" \
   "blackbox_exporter-${BLACKBOX_VERSION}.${OS}-${ARCH}.tar.gz" sha256sums.txt \
   "blackbox_exporter-${BLACKBOX_VERSION}.${OS}-${ARCH}/blackbox_exporter"
-fetch "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${OTELCOL_VERSION}" \
-  "otelcol-contrib_${OTELCOL_VERSION}_${OS}_${ARCH}.tar.gz" opentelemetry-collector-releases_otelcol-contrib_checksums.txt \
-  otelcol-contrib
 
-echo "installed promtool, amtool, blackbox_exporter, otelcol-contrib into $DEST"
+echo "installed promtool, amtool, blackbox_exporter into $DEST"

@@ -27,7 +27,7 @@ health_sources:
 
 - Paths are relative to `stack.yml`. A directory is searched recursively for `health.yml`, `health.yaml`, `*.health.yml` and `*.health.yaml`; hidden directories, `node_modules`, `generated`, `vendor`, `venv`, `dist`, `build`, `target` and `__pycache__` are skipped.
 - Each file found becomes a managed service named by its `service.name`. A `services[]` entry with the same name and no `health_file` adds its inline fields where the file leaves gaps (for example a `runbook` only operations knows). A `services[]` entry with a `health_file` elsewhere wins, and the found file is reported as a duplicate.
-- A problem with one file never blocks the others. These are skipped and listed by `keel-stack plan` and `keel-stack doctor` (and as warnings by `check` / `sync`):
+- A problem with one file never blocks the others. These are skipped and listed by `keel-stack plan` and `keel-stack doctor` (and as warnings by `check`):
 
   | Mark | Meaning |
   |---|---|
@@ -118,17 +118,19 @@ A service is healthy-by-construction when every capability it needs is covered b
 
 | Capability | What it covers | Providers in v1 | Credentials (environment only) |
 |---|---|---|---|
-| `uptime` | External checks of `probes.readiness` / `probes.liveness` | `betterstack` (Better Stack Uptime), `keel-stack` (bundled Blackbox), `none` | `BETTERSTACK_API_TOKEN` |
+| `uptime` | External checks of `probes.readiness` / `probes.liveness` | `betterstack` (Better Stack Uptime), `keel-stack` (covered by the notification hub, see below), `none` | `BETTERSTACK_API_TOKEN` |
 | `notify` | Where alerts land | `feishu` (verified end to end); `slack`, `pagerduty`, `webhook` (declaration only); `none` | Feishu bot webhook in the route variable (`ALERT_WEBHOOK_P0_PROD`, or `ALERT_WEBHOOK_URL`), plus optional `FEISHU_SIGN_SECRET` |
-| `errors` | Exceptions and error alerts | `sentry` (SaaS or self-hosted), `keel-stack` (bundled GlitchTip), `none` | `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, optional `SENTRY_URL`, `SENTRY_TEAM` |
-| `heartbeat` | Scheduled jobs in `heartbeats[]` keep completing | `betterstack` (heartbeats matched by name), `keel-stack` (heartbeat metric), `none` | `BETTERSTACK_API_TOKEN` |
-| `deploy_markers` | Releases are recorded | `sentry` (releases), `keel-stack` (Grafana annotations, keel Contract B), `none` | as for `errors` |
+| `errors` | Exceptions and error alerts | `sentry` (SaaS or self-hosted), `keel-stack` (covered by the notification hub, see below), `none` | `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, optional `SENTRY_URL`, `SENTRY_TEAM` |
+| `heartbeat` | Scheduled jobs in `heartbeats[]` keep completing | `betterstack` (heartbeats matched by name), `keel-stack` (covered by the notification hub, see below), `none` | `BETTERSTACK_API_TOKEN` |
+| `deploy_markers` | Releases are recorded | `sentry` (releases), `keel-stack` (covered by the notification hub, see below), `none` | as for `errors` |
 
 **Resolution order** for each capability:
 1. the service's own declaration (in `health.yml` or inline);
 2. stack-wide `providers:` defaults in `stack.yml`;
-3. inference from the self-hosted stack (for example `uptime: keel-stack` when probes exist and Blackbox runs);
+3. for `notify` only, `stack.yml` `notify.provider`;
 4. otherwise *undeclared*, which `doctor` reports as missing.
+
+**Provider `keel-stack`.** Since v0.7.0 there is no bundled self-hosted stack. The value means "covered by the notification hub" (probes, heartbeats and Sentry events routed through your own Prometheus / Alertmanager / alert-relay). `doctor --health` reports such a capability as `unverified` and points at the hub's own report (`keel-stack doctor` on a stack.yml with `hub:`; [notification-hub-run.md](notification-hub-run.md)). The value stays valid in `health.yml` schema v1.
 
 **Why Better Stack for uptime.** It is common with startups, the free plan covers 10 monitors and heartbeats, and it has a plain JSON REST API with a bearer token. That makes "is /healthz covered?" a single API call. It also covers the `heartbeat` capability with the same account.
 
@@ -142,9 +144,9 @@ providers:
   errors: { provider: sentry, project: nichepop-backend, tag_key: server_name }
 ```
 
-**Sentry to Feishu.** Sentry has no native Feishu integration. `keel-stack setup` configures a Sentry alert rule that sends new issues to `<relay_url>/webhook/sentry`. The keel-stack alert-relay turns them into Feishu cards using the shared notifier. The relay must therefore be reachable from the internet (`providers.notify.relay_url`).
+**Sentry to Feishu.** Sentry has no native Feishu integration. `keel-stack setup` configures a Sentry alert rule that sends new issues to `<relay_url>/webhook/sentry`. The keel-stack alert-relay (the image `ghcr.io/brizenchi/keel-stack-relay`, which you run) turns them into Feishu cards using the shared notifier. The relay must therefore be reachable from the internet (`providers.notify.relay_url`). New setups should prefer the notification hub's `/ingest/sentry` (grouping, silences, P0/P1/P2).
 
-### Signals the self-hosted (free) option uses
+### Signals for teams that scrape their own metrics
 
 | Signal | Contract |
 |---|---|
@@ -217,7 +219,6 @@ A worker or cron job that does declare `probes` gets them checked from L0 as wel
   ```
 - Take `service.name` from the same source that configures the OTel SDK `service.name`.
 - Leave `slo` out to accept tier defaults. Only write overrides the team asked for.
-- The resolved view of every managed service (defaults applied) is rendered to `generated/health/catalog.json` by `keel-stack sync`.
 
 ## 8. Checkup: `keel-stack doctor`
 
@@ -225,7 +226,7 @@ A worker or cron job that does declare `probes` gets them checked from L0 as wel
 
 | Status | Meaning |
 |---|---|
-| ✅ `ok` | Connected. Verified via the provider API, or via config for the self-hosted option |
+| ✅ `ok` | Connected. Verified via the provider API |
 | 🟡 `partial` | Some of it is connected; the next steps say exactly what is missing |
 | ❌ `missing` | Not connected or not declared |
 | ⚪ `unverified` | Declared, but no credentials to check it (declaration only); the missing environment variables are listed |
@@ -326,8 +327,8 @@ The Sentry token needs `project:read`, `project:write`, `org:read`, plus `team:r
 
 | Not in this version | Today |
 |---|---|
-| `keel-stack init` scanning a repository (entry points, health endpoints, Sentry SDK, scheduled jobs) to generate `stack.yml` and `health.yml` | `keel` generates `health.yml` from `keel.yml` (keel PR #4, not released yet; [`examples/keel-e2e/`](../examples/keel-e2e/README.md)); until then write it by hand in the same format |
-| Deploying alert-relay for you (it has to be reachable from Sentry) | `keel-stack sync` renders it (hosted-only mode renders only it); run it with `keel-stack up` or your own platform |
+| A repository scanner (entry points, health endpoints, Sentry SDK, scheduled jobs) to generate `stack.yml` and `health.yml` | `keel` generates `health.yml` from `keel.yml` (keel PR #4, not released yet; [`examples/keel-e2e/`](../examples/keel-e2e/README.md)); until then write it by hand in the same format |
+| Deploying alert-relay for you (it has to be reachable from Sentry) | Out of scope since v0.7.0: run the published image `ghcr.io/brizenchi/keel-stack-relay:<version>` on your own platform ([notification-hub-run.md](notification-hub-run.md)) |
 | Wiring Better Stack's escalation policy to Feishu | Manual item in the plan; `verify --capability uptime --yes` proves it |
 | Creating Sentry releases | keel's release job registers them ([keel integration](keel-integration.md)); without keel, a manual item in the plan: add `sentry-cli releases` / `getsentry/action-release` to the release job |
 | Plugins for other providers (Slack, PagerDuty, UptimeRobot, …) | Declaration only |

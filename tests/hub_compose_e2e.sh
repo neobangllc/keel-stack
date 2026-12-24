@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# End-to-end: the quickstart demo with the reference docs/run/docker-compose.yml and a locally
-# built relay image (KEEL_STACK_RELAY_IMAGE). Needs Docker; run by CI (job hub-e2e).
+# End-to-end: the quickstart demo against components stood up by the test-only
+# tests/e2e/docker-compose.yml and a locally built relay image (KEEL_STACK_RELAY_IMAGE).
+# Needs Docker; run by CI (job hub-e2e). Also exercises `build --reload` and doctor's consistency checks.
 # P0 (pulled metric), P1 (Sentry event), resolved, P2 digest and the verify drill must reach the sink.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,10 +12,10 @@ cleanup() { (cd "$WORK" && docker compose --env-file .env down -v >/dev/null 2>&
 trap cleanup EXIT
 
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-  docker build -q -f "$ROOT/services/alert-relay/Dockerfile.release" -t "$IMAGE" "$ROOT"
+  docker build -q -f "$ROOT/services/alert-relay/Dockerfile" -t "$IMAGE" "$ROOT"
 fi
 cp "$ROOT/examples/notification-hub/demo/stack.yml" "$WORK/stack.yml"
-cp "$ROOT/docs/run/docker-compose.yml" "$WORK/docker-compose.yml"
+cp "$ROOT/tests/e2e/docker-compose.yml" "$WORK/docker-compose.yml"
 sed -i "s#\.\./\.\./\.\./\.keel-stack#$ROOT/.keel-stack#" "$WORK/stack.yml"
 TOKEN="$(python3 -c 'import secrets;print(secrets.token_hex(16))')"
 cat > "$WORK/.env" <<ENV
@@ -30,7 +31,12 @@ cd "$WORK"
 docker compose --env-file .env config --quiet
 docker compose --env-file .env up -d
 for i in $(seq 1 60); do curl -fsS http://127.0.0.1:9095/healthz >/dev/null 2>&1 && curl -fsS http://127.0.0.1:9093/-/ready >/dev/null 2>&1 && curl -fsS http://127.0.0.1:9090/-/ready >/dev/null 2>&1 && break; sleep 2; done
-"$KS" doctor
+"$KS" doctor --fail-on missing      # reachable, rules loaded, routes and relay config current
+# build --reload: change a threshold, rebuild with reload, doctor must still see everything current
+sed -i 's/project_ref: abcdefghijklmnopqrst/project_ref: abcdefghijklmnopqrst\n    pull: { disk: { P1: 0.81, P0: 0.95 } }/' stack.yml
+"$KS" build --reload
+sleep 3
+"$KS" doctor --fail-on missing
 A="Authorization: Bearer $TOKEN"
 curl -fsS -X PUT -H "$A" --data-binary @generated/hub/demo/supabase-demo.P0.prom http://127.0.0.1:9095/demo/metrics/supabase-demo
 curl -fsS -H "$A" -H "Sentry-Hook-Resource: issue" -H "Content-Type: application/json" \
