@@ -9,6 +9,6 @@ credentials:
 push:
   webhook: github.webhook
 checklist:                             # manual steps listed in generated/hub/RUNNING.md ({field} = resource field)
-  - 'GitHub repository (or organization) -> Settings -> Webhooks -> Add webhook: Payload URL {public_url}/ingest/github?token=<ALERT_RELAY_WEBHOOK_TOKEN>, Content type application/json.'
+  - 'GitHub repository (or organization) -> Settings -> Webhooks -> Add webhook: Payload URL {public_url}/ingest/github (no token: the relay accepts only events signed with the webhook secret), Content type application/json.'
   - 'Secret: the value of the variable named below (the relay checks X-Hub-Signature-256). Events: "Let me select individual events" -> only "Workflow runs". Active.'
   - 'List each repository as owner/repo under projects.<name>.repos (tier critical -> P0, otherwise P1; unknown repositories arrive as P2).'

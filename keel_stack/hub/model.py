@@ -25,14 +25,12 @@ SEVERITIES = ("P0", "P1", "P2")
 TIERS = ("critical", "standard", "best-effort")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
-DEFAULT_TIERS: dict[str, dict[str, Any]] = {
-    "P0": {"route": "p0_prod", "repeat": "30m"},
-    "P1": {"route": "p1_ops", "repeat": "4h"},
-    "P2": {"route": "p2_digest", "repeat": "24h"},
-}
+# How often Alertmanager repeats an unresolved alert of each level (hub.repeat overrides).
+DEFAULT_REPEAT: dict[str, str] = {"P0": "30m", "P1": "4h", "P2": "24h"}
+AUTO_CHANNEL = "auto"   # notify entries without `channel`: alert-relay detects it from the URL
 DEMO_FOR = "30s"
 # host:port each generated config uses to reach the other components (hub.endpoints overrides);
-# the defaults match the service names of the reference docs/run/docker-compose.yml.
+# the defaults are conventional service names (alertmanager, alert-relay, blackbox, json-exporter).
 DEFAULT_ENDPOINTS = {"alertmanager": "alertmanager:9093", "relay": "alert-relay:9095", "probe": "blackbox:9115", "json_exporter": "json-exporter:7979"}
 PROBE_PROVIDER = "blackbox"   # provider module used for projects.*.probes (hub.probe_provider overrides)
 
@@ -61,7 +59,6 @@ class Project:
     aliases: list[str] = field(default_factory=list)
     repos: list[str] = field(default_factory=list)          # owner/repo (code hosting events, e.g. CI runs)
     runbook: str = ""
-    source: str = "stack.yml"
 
 
 @dataclass
@@ -72,8 +69,8 @@ class Hub:
     public_url: str
     timezone: str
     demo: bool
-    tiers: dict[str, dict[str, Any]]
-    routes: dict[str, list[dict[str, Any]]]
+    repeat: dict[str, str]
+    notify: dict[str, list[dict[str, Any]]]   # level -> relay channel entries
     digest: dict[str, Any]
     email_sources: list[str]
     imap: dict[str, Any]
@@ -82,7 +79,8 @@ class Hub:
     mappings: list[dict[str, Any]]
     probe_module: dict[str, Any]
     probe_signals: dict[str, dict[str, Any]]
-    relay_token_env: str = "ALERT_RELAY_WEBHOOK_TOKEN"
+    ingest_token_env: str = "ALERT_RELAY_INGEST_TOKEN"     # senders: Alertmanager, Worker, heartbeats, unsigned mappings
+    admin_token_env: str = "ALERT_RELAY_ADMIN_TOKEN"       # operators and Prometheus: /metrics, /-/reload, /digest
     endpoints: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_ENDPOINTS))
     secrets_dir: str = "/run/secrets"
     errors: list[str] = field(default_factory=list)
@@ -90,8 +88,8 @@ class Hub:
 
     def env_vars(self) -> list[str]:
         """Every environment variable the generated stack reads (never their values)."""
-        out: set[str] = {self.relay_token_env}
-        for entries in self.routes.values():
+        out: set[str] = {self.ingest_token_env, self.admin_token_env}
+        for entries in self.notify.values():
             for e in entries:
                 out.update(v for k, v in e.items() if k.endswith("_env") and v)
         for r in self.resources:
@@ -155,23 +153,31 @@ def _ref(value: Any, where: str, errors: list[str]) -> str:
         return ""
 
 
-def _route_entry(raw: dict[str, Any], where: str, errors: list[str], mentions: dict[str, dict[str, str]]) -> dict[str, Any]:
-    """stack.yml route entry -> relay channel entry: `key: ${VAR}` becomes `key_env: VAR`."""
-    channel = str(raw.get("channel") or "").lower()
-    if channel not in notify.CHANNELS:
-        errors.append(f"{where}: unknown channel {channel!r} (known: {', '.join(sorted(notify.CHANNELS))})")
+def _notify_entry(raw: Any, where: str, errors: list[str]) -> dict[str, Any]:
+    """stack.yml notify entry -> relay channel entry.
+
+    "${VAR}" is a webhook whose channel alert-relay detects from the URL at run time (build never
+    sees the value). A mapping may name the channel, mention people (`at`) and add channel
+    settings; every setting is a ${VAR} reference and becomes `key_env: VAR` (`url` -> webhook_env).
+    """
+    if isinstance(raw, str):
+        return {"channel": AUTO_CHANNEL, "webhook_env": _ref(raw, where, errors)}
+    if not isinstance(raw, dict):
+        errors.append(f"{where}: a webhook (\"${{VAR}}\") or a mapping {{url, channel, at}}")
+        return {"channel": AUTO_CHANNEL}
+    channel = str(raw.get("channel") or AUTO_CHANNEL).lower()
+    if channel != AUTO_CHANNEL and channel not in notify.CHANNELS:
+        errors.append(f"{where}.channel: unknown channel {channel!r} (known: {AUTO_CHANNEL}, {', '.join(sorted(notify.CHANNELS))})")
     entry: dict[str, Any] = {"channel": channel}
     for key, val in raw.items():
-        if key in ("channel", "mention"):
+        if key in ("channel", "at"):
             continue
-        if key.endswith("_env"):
-            entry[key] = str(val)
-        elif isinstance(val, str) and val.strip().startswith("${"):
-            entry[f"{key}_env"] = _ref(val, f"{where}.{key}", errors)
-        else:
-            errors.append(f"{where}.{key}: channel settings must be ${{VAR}} references")
-    if raw.get("mention"):
-        entry["mention_names"] = [str(m) for m in raw["mention"]]
+        name = "webhook" if key == "url" else str(key)
+        entry[f"{name}_env"] = _ref(val, f"{where}.{key}", errors)
+    if channel == AUTO_CHANNEL and not entry.get("webhook_env"):
+        errors.append(f"{where}: needs url (\"${{VAR}}\"), or a channel such as pagerduty with its settings")
+    if raw.get("at"):
+        entry["mention"] = [str(m) for m in raw["at"]]
     return entry
 
 
@@ -228,66 +234,38 @@ def load_hub(raw: dict[str, Any], base_dir: pathlib.Path) -> Hub:
     if target not in TARGETS:
         errors.append(f"hub.target: unknown target {target!r} (known: {', '.join(sorted(TARGETS))})")
 
-    # mentions + routes
-    mentions = {str(k): {str(c): str(i) for c, i in (v or {}).items()} for k, v in (h.get("mentions") or {}).items()}
-    routes: dict[str, list[dict[str, Any]]] = {}
-    for rname, entries in (h.get("routes") or {}).items():
-        if not NAME_RE.match(str(rname)):
-            errors.append(f"hub.routes.{rname}: route names use a-z, 0-9, _ and -")
-        if not isinstance(entries, list) or not entries:
-            errors.append(f"hub.routes.{rname}: must be a non-empty list of channels")
-            continue
-        routes[str(rname)] = [_route_entry(e or {}, f"hub.routes.{rname}[{i}]", errors, mentions) for i, e in enumerate(entries)]
-
-    # tiers
-    tiers: dict[str, dict[str, Any]] = {}
+    # notify: level -> webhooks (top-level `notify`)
+    notify_cfg = raw.get("notify") if isinstance(raw.get("notify"), dict) else {}
+    notify_entries: dict[str, list[dict[str, Any]]] = {}
     for sev in SEVERITIES:
-        t = {**DEFAULT_TIERS[sev], **((h.get("tiers") or {}).get(sev) or {})}
-        tiers[sev] = t
-        if t["route"] not in routes:
-            errors.append(f"hub.tiers.{sev}.route: route {t['route']!r} is not defined in hub.routes")
-        for m in t.get("mention") or []:
-            if m not in mentions:
-                errors.append(f"hub.tiers.{sev}.mention: {m!r} is not defined in hub.mentions")
-        esc = t.get("escalate")
-        if esc:
-            entry = _route_entry(esc, f"hub.tiers.{sev}.escalate", errors, mentions)
-            t["escalate_entry"] = entry
+        items = notify_cfg.get(sev)
+        if not isinstance(items, list) or not items:
+            errors.append(f"notify.{sev}: list at least one webhook, e.g. {sev}: [\"${{ALERT_WEBHOOK_{sev}}}\"]")
+            items = []
+        notify_entries[sev] = [_notify_entry(e, f"notify.{sev}[{i}]", errors) for i, e in enumerate(items)]
+    for k in notify_cfg:
+        if k not in SEVERITIES:
+            errors.append(f"notify: unknown level {k!r} (P0, P1, P2)")
+    repeat = dict(DEFAULT_REPEAT)
+    for sev, val in (h.get("repeat") or {}).items():
         try:
-            ingest.parse_duration(t.get("repeat"))
+            ingest.parse_duration(val)
+            repeat[str(sev)] = str(val)
         except ValueError as exc:
-            errors.append(f"hub.tiers.{sev}.repeat: {exc}")
-    for t in (h.get("tiers") or {}):
-        if t not in SEVERITIES:
-            errors.append(f"hub.tiers: unknown severity {t!r} (P0, P1, P2)")
+            errors.append(f"hub.repeat.{sev}: {exc}")
 
-    # apply tier mentions + escalation onto route entries (per channel id)
-    for sev, t in tiers.items():
-        entries = routes.get(t["route"], [])
-        for e in entries:
-            names = list(e.pop("mention_names", []) or []) + list(t.get("mention") or [])
-            ids = [mentions[n][e["channel"]] for n in names if n in mentions and e["channel"] in mentions[n]]
-            if ids:
-                e["mention"] = ids
-        if t.get("escalate_entry"):
-            routes[t["route"]] = entries + [t["escalate_entry"]]
-    for entries in routes.values():
-        for e in entries:
-            e.pop("mention_names", None)
-
-    # digest
-    d = (tiers["P2"].get("digest") or {})
+    # P2 digest
+    d = h.get("digest") or {}
     digest = {
         "mode": str(d.get("mode") or "relay"),
         "at": str(d.get("at") or "09:00"),
-        "timezone": str(d.get("timezone") or h.get("timezone") or "UTC"),
-        "route": tiers["P2"]["route"],
+        "timezone": str(h.get("timezone") or "UTC"),
         "severities": ["P2"],
     }
     if digest["mode"] not in ("relay", "alertmanager"):
-        errors.append("hub.tiers.P2.digest.mode: relay or alertmanager")
+        errors.append("hub.digest.mode: relay or alertmanager")
     if not re.match(r"^\d{1,2}:\d{2}$", digest["at"]):
-        errors.append("hub.tiers.P2.digest.at: HH:MM")
+        errors.append("hub.digest.at: HH:MM")
 
     # email sources
     es = h.get("email_ingest", ["http"])
@@ -305,7 +283,7 @@ def load_hub(raw: dict[str, Any], base_dir: pathlib.Path) -> Hub:
             else:
                 errors.append(f"hub.imap.{key}: required when email_ingest includes imap (a ${{VAR}} reference)")
 
-    # projects (stack.yml first; health_sources only add missing ones)
+    # projects
     projects: list[Project] = []
     seen: set[str] = set()
     for pname, p in (raw.get("projects") or {}).items():
@@ -326,30 +304,6 @@ def load_hub(raw: dict[str, Any], base_dir: pathlib.Path) -> Hub:
                                 aliases=[str(a) for a in p.get("aliases") or []], repos=[str(r) for r in p.get("repos") or []],
                                 runbook=str(p.get("runbook") or "")))
         seen.add(str(pname))
-    if raw.get("health_sources") and h.get("discover_projects", True):
-        try:
-            from ..health.model import load_service_health
-
-            services, _errs = load_service_health({"health_sources": raw.get("health_sources"), "services": [], "providers": {}}, base_dir)
-            for s in services:
-                if s["name"] in seen:
-                    continue
-                probes = [u for u in ((s.get("probes") or {}).get("readiness"), (s.get("probes") or {}).get("liveness")) if u]
-                hbs = [{"name": str(x["name"]), "max_age": str(x["max_age"])} for x in s.get("heartbeats") or [] if x.get("name") and x.get("max_age")]
-                errors_cfg = (s.get("providers") or {}).get("errors") or {}
-                aliases = [str(errors_cfg["project"])] if isinstance(errors_cfg, dict) and errors_cfg.get("project") else []
-                projects.append(Project(name=s["name"], tier=str(s.get("tier") or "standard"), probes=probes[:1], heartbeats=hbs, aliases=aliases,
-                                        runbook=str(s.get("runbook") or ""), source="health.yml"))
-                seen.add(s["name"])
-        except Exception as exc:  # discovery is a supplement; never block the build
-            warnings.append(f"health_sources: project discovery skipped ({exc})")
-    # a Sentry project slug shared by several discovered services (tag_key setups) names none of them
-    slugs = [a for p in projects if p.source == "health.yml" for a in p.aliases]
-    for shared in sorted({s for s in slugs if slugs.count(s) > 1}):
-        for p in projects:
-            if p.source == "health.yml" and shared in p.aliases:
-                p.aliases.remove(shared)
-        warnings.append(f"health_sources: Sentry project {shared!r} is shared by several services; add it to projects.<name>.aliases to choose one")
     repo_names = [r for p in projects for r in p.repos]
     for dup in sorted({r for r in repo_names if repo_names.count(r) > 1}):
         errors.append(f"repo {dup!r} is listed under more than one project (projects.*.repos)")
@@ -463,8 +417,8 @@ def load_hub(raw: dict[str, Any], base_dir: pathlib.Path) -> Hub:
         public_url=str(h.get("public_url") or "").rstrip("/"),
         timezone=str(h.get("timezone") or "UTC"),
         demo=demo,
-        tiers=tiers,
-        routes=routes,
+        repeat=repeat,
+        notify=notify_entries,
         digest=digest,
         email_sources=email_sources,
         imap=imap,

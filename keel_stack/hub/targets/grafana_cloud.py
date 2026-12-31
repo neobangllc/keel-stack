@@ -3,7 +3,7 @@
 You run Alloy (scraping, remote_write), the exporters and alert-relay. The rules and the
 Alertmanager config are the same files as self-hosted; upload them yourself with mimirtool or
 cortextool (docs/notification-hub-run.md §6). The rendered Alertmanager config carries the
-placeholder __ALERT_RELAY_WEBHOOK_TOKEN__ where the relay token goes: replace it in a temporary
+placeholder __ALERT_RELAY_INGEST_TOKEN__ where the relay ingest token goes: replace it in a temporary
 copy at upload time, never in generated/.
 """
 from __future__ import annotations
@@ -16,7 +16,7 @@ from typing import Any
 from ..render import HEADER, Rendered, ScrapeJob
 from .base import Target
 
-TOKEN_PLACEHOLDER = "__ALERT_RELAY_WEBHOOK_TOKEN__"
+TOKEN_PLACEHOLDER = "__ALERT_RELAY_INGEST_TOKEN__"
 RULES_NAMESPACE = "keel-stack-hub"
 
 
@@ -95,14 +95,14 @@ class GrafanaCloudTarget(Target):
         return hub.public_url, {"authorization": {"type": "Bearer", "credentials": TOKEN_PLACEHOLDER}}
 
     def ingest_alertmanager_url(self, hub: Any) -> str:
-        return ""  # the relay reads ALERTMANAGER_URL (set in Compose from GRAFANA_CLOUD_AM_URL)
+        return ""  # the relay reads ALERTMANAGER_URL from its environment (your Grafana Cloud Alertmanager URL)
 
     def components(self, hub: Any) -> list[tuple[str, str, str]]:
         return [("Grafana Alloy", "alloy", "alloy/config.alloy -> /etc/alloy/config.alloy; env GRAFANA_CLOUD_PROM_URL, GRAFANA_CLOUD_PROM_USER, GRAFANA_CLOUD_API_KEY")]
 
     def manual_steps(self, hub: Any) -> list[str]:
         return ["## Upload to Grafana Cloud", "",
-                f"Replace {TOKEN_PLACEHOLDER} with the relay token in a temporary copy of alertmanager.yml (never in generated/), then:", "", "```bash",
+                f"Replace {TOKEN_PLACEHOLDER} with the value of {hub.ingest_token_env} in a temporary copy of alertmanager.yml (never in generated/), then:", "", "```bash",
                 f"mimirtool rules load --address=$GRAFANA_CLOUD_PROM_URL --id=$GRAFANA_CLOUD_PROM_USER --key=$GRAFANA_CLOUD_API_KEY --namespace={RULES_NAMESPACE} prometheus/rules/hub.rules.yml",
                 "mimirtool alertmanager load --address=$GRAFANA_CLOUD_AM_URL --id=$GRAFANA_CLOUD_AM_USER --key=$GRAFANA_CLOUD_API_KEY /tmp/alertmanager.yml",
                 "rm /tmp/alertmanager.yml", "```", "",

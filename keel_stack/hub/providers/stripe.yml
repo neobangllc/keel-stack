@@ -4,9 +4,9 @@ title: Stripe
 id_field: ""
 native_notifications: [email]
 credentials:
-  webhook_secret: { required_for: verify, env_name: STRIPE_WEBHOOK_SECRET, help: "Endpoint signing secret (whsec_...)" }
+  webhook_secret: { required_for: verify, required: true, env_name: STRIPE_WEBHOOK_SECRET, help: "Endpoint signing secret (whsec_...)" }
 push:
   webhook: stripe.webhook
 checklist:                             # manual steps listed in generated/hub/RUNNING.md ({field} = resource field)
-  - "Stripe -> Developers -> Webhooks -> Add endpoint {public_url}/ingest/stripe?token=<ALERT_RELAY_WEBHOOK_TOKEN>; events invoice.payment_failed, invoice.paid, charge.dispute.created, payout.failed."
+  - "Stripe -> Developers -> Webhooks -> Add endpoint {public_url}/ingest/stripe (no token: the relay accepts only events signed with the endpoint secret); events invoice.payment_failed, invoice.paid, charge.dispute.created, payout.failed."
   - "Put the endpoint signing secret (whsec_...) in .env as the variable named below."

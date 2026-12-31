@@ -1,15 +1,15 @@
 """Pinned images for running the generated configs (docs/notification-hub-run.md).
 
 keel-stack does not start containers; these are the versions the generated configs
-are validated against (tests/install_upstream_tools.sh pins the same tool versions)
-and the versions the reference docs/run/docker-compose.yml uses. A test keeps the
+are validated against (tests/install_upstream_tools.sh pins the same tool versions) and
+the versions the test-only tests/e2e/docker-compose.yml runs. tests/test_hub.py keeps the
 three in lockstep.
 """
 from __future__ import annotations
 
 from .. import __version__
 
-RELAY_REPO = "ghcr.io/brizenchi/keel-stack-relay"
+RELAY_REPO = "ghcr.io/neobangllc/keel-stack-relay"   # public package
 
 IMAGES: dict[str, str] = {
     "prometheus": "prom/prometheus:v2.55.1",

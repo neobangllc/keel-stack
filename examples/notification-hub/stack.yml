@@ -7,32 +7,22 @@
 version: 1
 name: acme
 
+# Where each level goes: webhooks, the channel detected from the URL (Feishu, Slack, Discord,
+# Telegram; anything else is a generic JSON webhook). A mapping adds settings or mentions.
+notify:
+  P0:
+    - { url: "${ALERT_WEBHOOK_P0}", sign_secret: "${FEISHU_SIGN_SECRET_P0}", at: [ou_0123456789abcdef] }
+    - "${TELEGRAM_WEBHOOK_P0}"          # https://api.telegram.org/bot<token>/sendMessage?chat_id=<chat>
+    # - { channel: pagerduty, routing_key: "${PAGERDUTY_ROUTING_KEY}" }     # paging service (optional)
+  P1: ["${ALERT_WEBHOOK_P1}"]
+  P2: ["${ALERT_WEBHOOK_P2}"]           # one digest a day (hub.digest)
+
 hub:
   target: self-hosted                   # self-hosted (your Prometheus + Alertmanager) | grafana-cloud
   public_url: https://hub.acme.dev      # alert-relay as seen from the internet (providers, email Worker)
-  timezone: Asia/Shanghai
-  routes:
-    p0_prod:
-      - { channel: feishu, webhook: "${ALERT_WEBHOOK_P0_PROD}", sign_secret: "${FEISHU_SIGN_SECRET_P0}" }
-      - { channel: telegram, bot_token: "${TELEGRAM_BOT_TOKEN}", chat_id: "${TELEGRAM_CHAT_P0}" }
-    p1_ops:
-      - { channel: feishu, webhook: "${ALERT_WEBHOOK_P1_OPS}" }
-    p2_digest:
-      - { channel: feishu, webhook: "${ALERT_WEBHOOK_P2_DIGEST}" }
-    # Other channels: { channel: slack, webhook: ${SLACK_WEBHOOK} } | { channel: discord, webhook: ${DISCORD_WEBHOOK} }
-  tiers:
-    P0:
-      route: p0_prod
-      mention: [oncall]
-      repeat: 30m                       # not resolved -> remind every 30 minutes
-      # escalate: { channel: pagerduty, routing_key: "${PAGERDUTY_ROUTING_KEY}" }
-      # escalate: { channel: betterstack, webhook: "${BETTERSTACK_INCOMING_WEBHOOK}" }
-    P1: { route: p1_ops }
-    P2:
-      route: p2_digest
-      digest: { mode: relay, at: "09:00" }   # relay: fixed time, buffered on disk | alertmanager: long group_interval
-  mentions:
-    oncall: { feishu: ou_0123456789abcdef, telegram: "@acme_oncall" }
+  timezone: Asia/Shanghai               # times on cards and the P2 digest
+  digest: { mode: relay, at: "09:00" }  # relay: fixed time, buffered on disk | alertmanager: long group_interval
+  repeat: { P0: 30m }                   # not resolved -> remind every 30 minutes (P1 4h, P2 24h by default)
   email_ingest: [cloudflare-worker, http]    # + imap (set hub.imap.host/user/password)
   mappings: [mappings/acme-billing.webhook.yml]   # optional: + mappings/github-deployments.webhook.yml (failed GitHub deployments)
 

@@ -4,9 +4,9 @@ title: Sentry
 id_field: ""
 native_notifications: [email, slack, discord, pagerduty, webhook]   # no Feishu: Feishu teams go through the hub
 credentials:
-  client_secret: { required_for: verify, env_name: SENTRY_CLIENT_SECRET, help: "Internal integration client secret (signature check)" }
+  client_secret: { required_for: verify, required: true, env_name: SENTRY_CLIENT_SECRET, help: "Internal integration client secret (signature check)" }
 push:
   webhook: sentry.webhook
 checklist:                             # manual steps listed in generated/hub/RUNNING.md ({field} = resource field)
-  - "Sentry -> Settings -> Developer Settings -> Custom Integrations -> Internal Integration: Webhook URL {public_url}/ingest/sentry?token=<ALERT_RELAY_WEBHOOK_TOKEN>, Webhooks: issue."
+  - "Sentry -> Settings -> Developer Settings -> Custom Integrations -> Internal Integration: Webhook URL {public_url}/ingest/sentry (no token: the relay accepts only events signed with the client secret), Webhooks: issue."
   - "Put the integration Client Secret in .env as the variable named below (signature check), and the Sentry project slug in projects.<name>.aliases."

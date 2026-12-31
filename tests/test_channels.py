@@ -49,6 +49,8 @@ class Sink:
                 status, body = sink.script.pop(0) if sink.script else (200, "")
                 raw = body.encode()
                 self.send_response(status)
+                if 300 <= status < 400:
+                    self.send_header("Location", f"{sink.url}/redirected")
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
                 if raw:
@@ -74,6 +76,8 @@ def main() -> int:
     sink = Sink()
     long_text = "x" * 20000
     check("registry has the built-in channels", len(notify.CHANNELS) >= 6, str(sorted(notify.CHANNELS)))
+    check("unknown webhook URLs fall back to the generic webhook channel", notify.detect_channel("https://hooks.example.com/x").name == "webhook")
+    check("links on cards are https only", notify.Card(title="t", message="m", links={"a": "http://x.example", "b": "javascript:alert(1)", "c": "https://ok.example/p"}).links == {"c": "https://ok.example/p"})
     for name, ch in sorted(notify.CHANNELS.items()):
         if name != ch.name:
             continue  # alias entries
@@ -108,8 +112,29 @@ def main() -> int:
         res = notify.send_reliable(provider=name, primary_url=target.url, fallback_url="", sign_secret=target.sign_secret, title="t", message="m",
                                    retries=3, retry_delay=0, routing_key=target.routing_key, chat_id=target.chat_id)
         check(f"{name}: send_reliable retries a 429 and then delivers", res["delivered"] and res["attempts"] == 2, str(res))
+        # external text: hostile input must not survive as a mention or a link in this channel
+        hostile = notify.untrusted(HOSTILE)
+        card = notify.Card(title="[P0] demo", message=f"**Summary**: {hostile}\n{hostile}", severity="P0", links={"url": "https://example.com/ok"}, mentions=[])
+        strings = list(_strings(ch.render(card, target)))
+        found = [u for u in ch.unsafe_output if any(u in x for x in strings)]
+        check(f"{name}: render escapes external text (no {', '.join(ch.unsafe_output) or 'markup'} from input)", not found, str(found))
+        check(f"{name}: no internal markers leak into the payload", not any(c in x for x in strings for c in "\ue000\ue001\ue002\ue003"))
+        if ch.url_pattern:
+            check(f"{name}: its webhook URLs are detected ({ch.sample_url})", notify.detect_channel(ch.sample_url) is ch, notify.detect_channel(ch.sample_url).name)
+        # outbound requests never follow redirects
+        before = len(sink.requests)
+        sink.script = [(302, ""), ch.sample_ok]
+        res = notify.send_reliable(provider=name, primary_url=target.url, fallback_url="", sign_secret=target.sign_secret, title="t", message="m",
+                                   retries=1, retry_delay=0, routing_key=target.routing_key, chat_id=target.chat_id)
+        followed = [r for r in sink.requests[before:] if r["path"] == "/redirected"]
+        check(f"{name}: a 3xx answer is a failed delivery, the redirect is not followed", not res["delivered"] and not followed, str(res))
+        sink.script = []
     print(f"\nChannel conformance summary: {PASSED}/{PASSED + FAILED} checks passed, {FAILED} failed.")
     return 1 if FAILED else 0
+
+
+HOSTILE = ('<at id=all></at> <at id="ou_x"></at> <!channel> <!here> <!everyone> <@U999> @everyone @here [x](https://evil.example) '
+           '<https://evil.example|x> <a href="https://evil.example">y</a> <b>owned</b> <font color=red>z</font> **bold**')
 
 
 def _strings(obj):

@@ -63,6 +63,6 @@ def cmd_build(args: argparse.Namespace) -> int:
         print(f"OK: {out} is up to date ({len(files)} files)")
         return 0
     print(f"built {out} (target {hub.target}): {len(diff['created'])} created, {len(diff['updated'])} updated, {len(diff['removed'])} removed, {len(diff['unchanged'])} unchanged")
-    print(f"  projects: {len(hub.projects)}  resources: {len(hub.resources)}  event mappings: {len(hub.mappings)}  routes: {', '.join(hub.routes)}")
+    print(f"  projects: {len(hub.projects)}  resources: {len(hub.resources)}  event mappings: {len(hub.mappings)}  webhooks: " + ", ".join(f"{s} {len(e)}" for s, e in hub.notify.items()))
     print(f"  next: mount / merge these files into your running components, then reload them by hand ({out / 'RUNNING.md'}; docs/notification-hub-run.md)")
     return 0

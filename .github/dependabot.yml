@@ -1,0 +1,11 @@
+# Keeps the pinned GitHub Actions (full commit SHAs) and the relay base image digest current.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      actions: { patterns: ["*"] }
+  - package-ecosystem: docker
+    directory: /services/alert-relay
+    schedule: { interval: weekly }

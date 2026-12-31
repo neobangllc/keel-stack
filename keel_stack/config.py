@@ -1,15 +1,14 @@
-"""stack.yml loading and resolution.
+"""stack.yml loading and schema checks.
 
 Since v0.7.0 keel-stack only connects services you already run (hosted providers, your own
 Prometheus / Alertmanager / exporters / alert-relay). The self-hosted stack that `sync` / `up`
 used to render (presets, OTel Collector, VictoriaMetrics, Loki, Grafana, ...) is gone; its
-top-level keys are rejected with a pointer to the migration notes.
+top-level keys are rejected with a pointer to the migration notes, as are the keys removed in
+v0.10.0 (health_sources and the pre-hub notification settings).
 """
 from __future__ import annotations
 
-import copy
 import json
-import os
 import pathlib
 from typing import Any
 
@@ -17,16 +16,6 @@ import yaml
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCHEMA_PATH = REPO_ROOT / ".keel-stack" / "schema.json"
-
-DEFAULT_ROUTES: dict[str, str] = {
-    "p0_prod": "ALERT_WEBHOOK_P0_PROD",
-    "p1_ops": "ALERT_WEBHOOK_P1_OPS",
-    "release_git": "ALERT_WEBHOOK_RELEASE_GIT",
-    "data_pipeline": "ALERT_WEBHOOK_DATA_PIPELINE",
-    "db_errors": "ALERT_WEBHOOK_DB_ERRORS",
-    "ext_api": "ALERT_WEBHOOK_EXT_API",
-    "heartbeat": "ALERT_WEBHOOK_HEARTBEAT",
-}
 
 # Top-level keys of the self-hosted stack removed in v0.7.0.
 REMOVED_KEYS = ("presets", "network", "ingress", "otel", "grafana", "metrics", "traces", "logs", "errors", "probes", "collectors", "extensions")
@@ -36,32 +25,77 @@ REMOVED_HINT = (
     "see CHANGELOG.md (0.7.0) and docs/notification-hub-run.md"
 )
 
-DEFAULT_CONFIG: dict[str, Any] = {
-    "version": 1,
-    "name": "keel-stack",
-    # Legacy direct notifications (v0.4 health engine, `notify-test`, alert-relay /webhook/sentry).
-    "notify": {
-        "provider": "feishu",
-        "retries": 3,
-        "retry_delay_seconds": 2,
-        "default_runbook_url": "",
-        "routes": dict(DEFAULT_ROUTES),
-    },
-    "providers": {},
-    "credentials": {},
-    "services": [],
-    "health_sources": [],
+# Top-level keys removed in v0.10.0: the health contract (keel v3 no longer generates health.yml)
+# and the pre-hub settings that nothing read any more.
+REMOVED_V010_KEYS = ("health_sources", "services", "providers", "credentials")
+REMOVED_V010_HINT = {
+    "health_sources": "removed in keel-stack v0.10.0 together with the health.yml contract (keel v3 no longer generates health.yml); "
+                      "declare each service under projects: (tier, probes, heartbeats, aliases, repos)",
+    "services": "removed in keel-stack v0.10.0 (health declarations); declare each service under projects:",
+    "providers": "removed in keel-stack v0.10.0 (it fed the health declarations); declare provider instances under resources:",
+    "credentials": "removed in keel-stack v0.10.0 (unused since v0.8.0); credentials live under resources.<name>.credentials",
 }
+LEVELS = ("P0", "P1", "P2")
+# hub keys replaced in v0.10.0 by the top-level `notify: {P0: [...], P1: [...], P2: [...]}`
+REMOVED_HUB_KEYS = ("routes", "tiers", "mentions")
+LEGACY_TIER_ROUTES = {"P0": "p0_prod", "P1": "p1_ops", "P2": "p2_digest"}
 
 
-def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-    out = copy.deepcopy(base)
-    for k, v in (override or {}).items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k] = deep_merge(out[k], v)
-        else:
-            out[k] = copy.deepcopy(v)
-    return out
+def notify_from_legacy(hub: dict[str, Any]) -> dict[str, Any]:
+    """The v0.10.0 form of a pre-v0.10.0 hub.routes / hub.tiers / hub.mentions block."""
+    routes = hub.get("routes") or {}
+    tiers = hub.get("tiers") or {}
+    mentions = hub.get("mentions") or {}
+    notify: dict[str, list[Any]] = {}
+    extra: dict[str, Any] = {}
+    for lvl in LEVELS:
+        tier = tiers.get(lvl) or {}
+        entries = list(routes.get(str(tier.get("route") or LEGACY_TIER_ROUTES[lvl])) or [])
+        if tier.get("escalate"):
+            entries.append(tier["escalate"])
+        out: list[Any] = []
+        for e in entries:
+            e = dict(e or {})
+            channel = str(e.pop("channel", "") or "")
+            names = list(e.pop("mention", []) or []) + list(tier.get("mention") or [])
+            at = [str((mentions.get(n) or {}).get(channel)) for n in names if (mentions.get(n) or {}).get(channel)]
+            url = e.pop("webhook", None) or e.pop("url", None)
+            if url and not e and not at:   # a plain webhook: the relay detects the channel from the URL
+                out.append(url)
+                continue
+            item: dict[str, Any] = {}
+            if url:
+                item["url"] = url
+            if channel:
+                item["channel"] = channel
+            if at:
+                item["at"] = at
+            item.update(e)
+            out.append(item)
+        notify[lvl] = out
+        if tier.get("repeat"):
+            extra.setdefault("repeat", {})[lvl] = tier["repeat"]
+        if lvl == "P2" and tier.get("digest"):
+            extra["digest"] = {k: v for k, v in tier["digest"].items() if k in ("mode", "at")}
+    return {"notify": notify, "hub": extra}
+
+
+def legacy_notify_errors(raw_cfg: dict[str, Any]) -> list[str]:
+    hub = raw_cfg.get("hub") if isinstance(raw_cfg.get("hub"), dict) else {}
+    old_hub = [k for k in REMOVED_HUB_KEYS if k in hub]
+    notify = raw_cfg.get("notify")
+    old_notify = isinstance(notify, dict) and any(k not in LEVELS for k in notify)
+    if not old_hub and not old_notify:
+        return []
+    if old_hub:
+        conv = notify_from_legacy(hub)
+        snippet = yaml.safe_dump({"notify": conv["notify"]}, sort_keys=False, allow_unicode=True, width=1000).strip()
+        if conv["hub"]:
+            snippet += "\nhub:   # keep your other hub settings\n" + "\n".join("  " + l for l in yaml.safe_dump(conv["hub"], sort_keys=False, width=1000).strip().splitlines())
+        return [f"stack.yml: hub.{', hub.'.join(old_hub)} were replaced in keel-stack v0.10.0 by a top-level `notify:` that maps each level "
+                f"straight to its webhooks (the channel is detected from the URL; CHANGELOG.md 0.10.0). Your configuration becomes:\n{snippet}"]
+    return ["stack.yml: `notify` with provider / routes / retries is the pre-hub format, removed in keel-stack v0.10.0. "
+            "Write notify: { P0: [\"${ALERT_WEBHOOK_P0}\"], P1: [\"${ALERT_WEBHOOK_P1}\"], P2: [\"${ALERT_WEBHOOK_P2}\"] } (CHANGELOG.md 0.10.0)"]
 
 
 def load_dotenv(path: pathlib.Path) -> dict[str, str]:
@@ -82,14 +116,6 @@ def load_dotenv(path: pathlib.Path) -> dict[str, str]:
     return env
 
 
-def resolve_env(base_dir: pathlib.Path) -> dict[str, str]:
-    merged = load_dotenv(base_dir / ".env")
-    for k, v in os.environ.items():
-        if v != "":
-            merged[k] = v
-    return merged
-
-
 def _load_schema(schema_path: pathlib.Path | None = None) -> dict[str, Any]:
     path = schema_path or SCHEMA_PATH
     if not path.is_file():
@@ -100,7 +126,9 @@ def _load_schema(schema_path: pathlib.Path | None = None) -> dict[str, Any]:
 
 
 def removed_key_errors(raw_cfg: dict[str, Any]) -> list[str]:
-    return [f"stack.yml: `{k}` is {REMOVED_HINT}" for k in REMOVED_KEYS if k in raw_cfg]
+    out = [f"stack.yml: `{k}` is {REMOVED_HINT}" for k in REMOVED_KEYS if k in raw_cfg]
+    out += [f"stack.yml: `{k}` is {REMOVED_V010_HINT[k]} (CHANGELOG.md 0.10.0)" for k in REMOVED_V010_KEYS if k in raw_cfg]
+    return out + legacy_notify_errors(raw_cfg)
 
 
 def validate_against_schema(raw_cfg: Any, schema_path: pathlib.Path | None = None) -> list[str]:
@@ -138,29 +166,3 @@ def load_raw_yaml(config_path: pathlib.Path) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError(f"{config_path}: root must be a YAML mapping")
     return data
-
-
-def resolve_config(raw_cfg: dict[str, Any]) -> dict[str, Any]:
-    """Defaults + stack.yml. Hub blocks (hub / resources / projects) pass through untouched."""
-    eff = deep_merge(DEFAULT_CONFIG, {k: v for k, v in raw_cfg.items() if k not in REMOVED_KEYS})
-    routes = dict(DEFAULT_ROUTES)
-    routes.update({str(k): str(v) for k, v in (eff["notify"].get("routes") or {}).items()})
-    eff["notify"]["routes"] = routes
-    return eff
-
-
-def validate_semantics(eff: dict[str, Any], base_dir: pathlib.Path, strict: bool = False) -> tuple[list[str], list[str]]:
-    """(errors, warnings) for the health declarations and health_sources."""
-    errors: list[str] = []
-    warnings: list[str] = []
-    from .health.model import discover_health_sources, load_service_health
-
-    _, health_errs = load_service_health(eff, base_dir)
-    errors.extend(health_errs)
-    for issue in discover_health_sources(eff, base_dir)[1]:
-        where = issue["file"] or issue["source"]
-        warnings.append(f"health_sources: {where}: {issue['kind']}: {issue['message']}")
-    for svc in eff.get("services") or []:
-        if isinstance(svc, dict) and svc.get("keel_alert_rules"):
-            warnings.append(f"services.{svc.get('name')}.keel_alert_rules is ignored since v0.7.0 (it fed the removed self-hosted rule engine)")
-    return errors, warnings

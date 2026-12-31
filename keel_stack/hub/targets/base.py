@@ -16,7 +16,9 @@ class Target:
 
     def relay_endpoint(self, hub: Any) -> tuple[str, dict[str, Any]]:
         """URL Alertmanager calls the relay at, plus its http_config."""
-        return f"http://{hub.endpoints['relay']}", {"authorization": {"type": "Bearer", "credentials_file": f"{hub.secrets_dir}/relay_token"}}
+        from ..render import RELAY_INGEST_SECRET
+
+        return f"http://{hub.endpoints['relay']}", {"authorization": {"type": "Bearer", "credentials_file": f"{hub.secrets_dir}/{RELAY_INGEST_SECRET}"}}
 
     def ingest_alertmanager_url(self, hub: Any) -> str:
         """Where the relay POSTs ingested alerts."""
@@ -32,7 +34,7 @@ class Target:
         return ["## Apply a new build (reload)", "", "After mounting / merging the new files:", "", "```bash",
                 "curl -XPOST <prometheus-url>/-/reload      # needs --web.enable-lifecycle (or send SIGHUP)",
                 "curl -XPOST <alertmanager-url>/-/reload",
-                "curl -XPOST -H \"Authorization: Bearer $ALERT_RELAY_WEBHOOK_TOKEN\" <relay-url>/-/reload   # re-reads relay/config.json",
+                f"curl -XPOST -H \"Authorization: Bearer ${hub.admin_token_env}\" <relay-url>/-/reload   # re-reads relay/config.json, restarts digest / IMAP workers",
                 "```", ""]
 
     def render(self, hub: Any, common: Rendered) -> dict[str, str]:

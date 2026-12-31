@@ -1,8 +1,8 @@
 name: release-image
 
 # Publishes the alert-relay image for a release:
-#   ghcr.io/brizenchi/keel-stack-relay:<version>  (linux/amd64, linux/arm64)
-# The package inherits the repository's visibility (private): pulling needs `docker login ghcr.io`.
+#   ghcr.io/neobangllc/keel-stack-relay:<version>  (linux/amd64, linux/arm64)
+# The package is public (like the repository): `docker pull` needs no login.
 on:
   push:
     tags: ["v*"]
@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Version
         id: v
@@ -32,17 +32,17 @@ jobs:
           if [ "$v" != "$code" ]; then echo "tag $v does not match keel_stack.__version__ $code" >&2; exit 1; fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: services/alert-relay/Dockerfile
@@ -50,18 +50,18 @@ jobs:
           push: true
           build-args: VERSION=${{ steps.v.outputs.version }}
           tags: |
-            ghcr.io/brizenchi/keel-stack-relay:${{ steps.v.outputs.version }}
-            ghcr.io/brizenchi/keel-stack-relay:latest
+            ghcr.io/neobangllc/keel-stack-relay:${{ steps.v.outputs.version }}
+            ghcr.io/neobangllc/keel-stack-relay:latest
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.v.outputs.version }}
 
       - name: Verify both platforms and smoke-test the pushed image
         run: |
-          img=ghcr.io/brizenchi/keel-stack-relay:${{ steps.v.outputs.version }}
+          img=ghcr.io/neobangllc/keel-stack-relay:${{ steps.v.outputs.version }}
           docker buildx imagetools inspect "$img" | tee manifest.txt
           grep -q "linux/amd64" manifest.txt
           grep -q "linux/arm64" manifest.txt
-          cid=$(docker run -d -p 127.0.0.1:19095:9095 "$img")
+          cid=$(docker run -d -p 127.0.0.1:19095:9095 -e ALERT_RELAY_INGEST_TOKEN=in -e ALERT_RELAY_ADMIN_TOKEN=ad "$img")
           for i in $(seq 1 20); do curl -fsS http://127.0.0.1:19095/healthz && break; sleep 1; done
           docker rm -f "$cid" >/dev/null

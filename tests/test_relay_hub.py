@@ -3,9 +3,10 @@
 
 - every mapping in keel_stack/hub/mappings/ must pass its own `examples` and produce the
   unified event model (labels provider / severity / alertname, annotation title, firing/resolved);
-- alert-relay: /ingest/<name> and /ingest/email -> Alertmanager API (mocked), multi-channel
-  routes, P2 digest buffered to a state file and flushed, heartbeats, watchdog, token auth,
-  deprecated /webhook/sentry still works.
+- alert-relay: /ingest/<name> and /ingest/email -> Alertmanager API (mocked), several webhooks per
+  level, P2 digest buffered to a state file and flushed (time zone, no mentions), heartbeats,
+  watchdog (the only dead-man ping), ingest auth (signature or bearer, fail closed), external
+  text escaped on cards, atomic reload under load, workers restarted on reload.
 No external service is contacted.
 """
 from __future__ import annotations
@@ -111,7 +112,10 @@ def section_engine() -> None:
     m = {"verify": {"hmac_sha256": {"header": "X-Sig", "secret_env": "SIG"}}}
     check("hmac ok", ingest.verify_request(m, body, {"X-Sig": good}, {"SIG": secret})[0])
     check("hmac bad", not ingest.verify_request(m, body, {"X-Sig": "00"}, {"SIG": secret})[0])
-    check("hmac skipped without secret", ingest.verify_request(m, body, {}, {})[0])
+    check("empty secret rejects (fail closed)", ingest.verify_request(m, body, {"X-Sig": good}, {})[0] is False
+          and "SIG is not set" in ingest.verify_request(m, body, {"X-Sig": good}, {"SIG": ""})[1])
+    check("missing_secret names the empty variable", ingest.missing_secret(m, {}) == "SIG" and ingest.missing_secret(m, {"SIG": "x"}) == "")
+    check("timestamped hmac with empty secret rejects", not ingest.verify_request({"verify": {"timestamped_hmac_sha256": {"header": "X-TS", "secret_env": "SIG"}}}, body, {}, {})[0])
     ts = str(int(time.time()))
     sig = hmac.new(secret.encode(), ts.encode() + b"." + body, hashlib.sha256).hexdigest()
     m2 = {"verify": {"timestamped_hmac_sha256": {"header": "X-TS", "secret_env": "SIG", "tolerance": "5m"}}}
@@ -179,12 +183,16 @@ def post(url: str, body, headers: dict | None = None, raw: bytes | None = None) 
         return e.code, json.loads(e.read() or b"{}")
 
 
-def get(url: str) -> tuple[int, str]:
+def get(url: str, headers: dict | None = None) -> tuple[int, str]:
     try:
-        with urllib.request.urlopen(url, timeout=10) as r:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers or {}), timeout=10) as r:
             return r.getcode(), r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()
+
+
+def sign(secret: str, raw: bytes, prefix: str = "") -> str:
+    return prefix + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
 
 
 def section_relay() -> None:
@@ -206,52 +214,59 @@ def section_relay() -> None:
     cfg = relay_app.load_config()
     cfg.update({
         "stack_name": "acme",
-        "observability_links": False,
         "retry_delay_seconds": 0,
         "state_file": state,
-        "routes": {
-            "p0_prod": [
+        "timezone": "Asia/Shanghai",
+        "notify": {
+            "P0": [
                 {"channel": "feishu", "webhook_env": "T_FEISHU_P0", "mention": ["ou_oncall"]},
                 {"channel": "telegram", "bot_token_env": "T_TG_TOKEN", "chat_id_env": "T_TG_CHAT"},
             ],
-            "p1_ops": [{"channel": "discord", "webhook_env": "T_DISCORD"}],
-            "p2_digest": [{"channel": "slack", "webhook_env": "T_SLACK"}],
+            "P1": [{"channel": "discord", "webhook_env": "T_DISCORD"}],
+            "P2": [{"channel": "slack", "webhook_env": "T_SLACK", "mention": ["U123"]}],
         },
-        "severity_routes": {"P0": "p0_prod", "P1": "p1_ops", "P2": "p2_digest"},
-        "digest": {"mode": "relay", "route": "p2_digest", "at": "09:00", "timezone": "Asia/Shanghai"},
+        "digest": {"mode": "relay", "at": "09:00", "timezone": "Asia/Shanghai"},
         "ingest": {"alertmanager_url": rec.url, "mappings": maps, "lookups": {"resources.by_id": {"abcdefghijklmnopqrst": "supabase-main"}}},
         "heartbeats": {"nightly-export": {"project": "nichepop"}},
     })
     os.environ.update({
         "T_FEISHU_P0": f"{rec.url}/feishu", "T_TG_TOKEN": "tok", "T_TG_CHAT": "-100", "TELEGRAM_API_URL": rec.url,
-        "T_DISCORD": f"{rec.url}/discord", "T_SLACK": f"{rec.url}/slack", "ALERT_RELAY_WEBHOOK_TOKEN": "hub-token",
-        "DEADMAN_HEARTBEAT_URL": f"{rec.url}/deadman",
+        "T_DISCORD": f"{rec.url}/discord", "T_SLACK": f"{rec.url}/slack",
+        "ALERT_RELAY_INGEST_TOKEN": "in-tok", "ALERT_RELAY_ADMIN_TOKEN": "ad-tok",
+        "DEADMAN_HEARTBEAT_URL": f"{rec.url}/deadman", "SENTRY_CLIENT_SECRET": "cs",
     })
     relay_app.DIGEST.__init__()
     relay_app.DIGEST.load(state)
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), relay_app.make_handler(cfg))
+    holder = relay_app.ConfigHolder(cfg)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), relay_app.make_handler(holder))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
-    auth = {"Authorization": "Bearer hub-token"}
+    auth = {"Authorization": "Bearer in-tok"}
+    admin = {"Authorization": "Bearer ad-tok"}
+    sentry_body = next(e for e in maps if e["provider"] == "sentry")["examples"][0]["body"]
+    sentry_raw = json.dumps(sentry_body).encode()
+    s_hdr = {"Sentry-Hook-Resource": "issue"}
     try:
-        # auth
-        code, _ = post(f"{base}/ingest/sentry", {}, {})
-        check("ingest requires the relay token", code == 401, str(code))
-        # sentry webhook -> Alertmanager
-        sentry_body = next(e for e in maps if e["provider"] == "sentry")["examples"][0]["body"]
-        code, out = post(f"{base}/ingest/sentry?token=hub-token", sentry_body, {"Sentry-Hook-Resource": "issue"})
-        am = rec.paths("/api/v2/alerts")
-        check("sentry webhook accepted (token in query)", code == 200 and out.get("accepted"), str(out))
-        check("alert POSTed to Alertmanager /api/v2/alerts", len(am) == 1 and am[0]["body"][0]["labels"]["alertname"] == "SentryIssue", str(am[-1:]))
-        # signature enforced once the secret is set
-        os.environ["SENTRY_CLIENT_SECRET"] = "cs"
-        code, out = post(f"{base}/ingest/sentry", sentry_body, {**auth, "Sentry-Hook-Resource": "issue", "Sentry-Hook-Signature": "bad"})
+        # ingest authentication: a mapping with `verify` accepts only its signature
+        code, _ = post(f"{base}/ingest/sentry", None, s_hdr, raw=sentry_raw)
+        check("signed mapping: no signature -> 401", code == 401, str(code))
+        code, _ = post(f"{base}/ingest/sentry", None, {**auth, **s_hdr}, raw=sentry_raw)
+        check("signed mapping: the ingest token alone is not enough -> 401", code == 401, str(code))
+        code, _ = post(f"{base}/ingest/sentry?token=in-tok", None, s_hdr, raw=sentry_raw)
+        check("signed mapping: ?token= is not accepted -> 401", code == 401, str(code))
+        code, out = post(f"{base}/ingest/sentry", None, {**s_hdr, "Sentry-Hook-Signature": "bad"}, raw=sentry_raw)
         check("bad Sentry signature rejected", code == 401, str(out))
-        raw = json.dumps(sentry_body).encode()
-        sig = hmac.new(b"cs", raw, hashlib.sha256).hexdigest()
-        code, out = post(f"{base}/ingest/sentry", None, {**auth, "Sentry-Hook-Resource": "issue", "Sentry-Hook-Signature": sig}, raw=raw)
-        check("good Sentry signature accepted", code == 200, str(out))
-        del os.environ["SENTRY_CLIENT_SECRET"]
+        code, out = post(f"{base}/ingest/sentry", None, {**s_hdr, "Sentry-Hook-Signature": sign("cs", sentry_raw)}, raw=sentry_raw)
+        am = rec.paths("/api/v2/alerts")
+        check("good Sentry signature accepted without any token", code == 200 and out.get("accepted"), str(out))
+        check("alert POSTed to Alertmanager /api/v2/alerts", len(am) == 1 and am[0]["body"][0]["labels"]["alertname"] == "SentryIssue", str(am[-1:]))
+        # empty secret: fail closed
+        os.environ["SENTRY_CLIENT_SECRET"] = ""
+        code, out = post(f"{base}/ingest/sentry", None, {**auth, **s_hdr, "Sentry-Hook-Signature": sign("", sentry_raw)}, raw=sentry_raw)
+        check("empty signature secret -> 503, event rejected, nothing sent to Alertmanager", code == 503 and "SENTRY_CLIENT_SECRET" in out.get("error", "")
+              and len(rec.paths("/api/v2/alerts")) == 1, str(out))
+        check("startup check lists the mapping whose secret is empty", any("SENTRY_CLIENT_SECRET is empty" in x for x in relay_app.unsigned_mappings(cfg)))
+        os.environ["SENTRY_CLIENT_SECRET"] = "cs"
         # github workflow_run webhook: X-Hub-Signature-256, default branch failure -> P1, success -> resolved
         cfg["ingest"]["lookups"].update({"projects.by_alias": {"acme/shopkit": "shopkit"}, "projects.tier": {"shopkit": "standard"}})
         gh_map = next(e for e in maps if e["provider"] == "github")
@@ -259,43 +274,54 @@ def section_relay() -> None:
         fail = {**fail, "repository": {"full_name": "acme/shopkit", "default_branch": "main"}}
         ok = {**fail, "workflow_run": {**fail["workflow_run"], "conclusion": "success"}}
         os.environ["GITHUB_WEBHOOK_SECRET"] = "gh-secret"
-        gh_hdr = {**auth, "X-GitHub-Event": "workflow_run"}
+        gh_hdr = {"X-GitHub-Event": "workflow_run"}
         raw = json.dumps(fail).encode()
         code, out = post(f"{base}/ingest/github", None, {**gh_hdr, "X-Hub-Signature-256": "sha256=" + "0" * 64}, raw=raw)
         check("github: bad X-Hub-Signature-256 rejected", code == 401, str(out))
         code, out = post(f"{base}/ingest/github", None, gh_hdr, raw=raw)
         check("github: missing signature rejected", code == 401, str(out))
         n = len(rec.paths("/api/v2/alerts"))
-        sig = "sha256=" + hmac.new(b"gh-secret", raw, hashlib.sha256).hexdigest()
-        code, out = post(f"{base}/ingest/github", None, {**gh_hdr, "X-Hub-Signature-256": sig}, raw=raw)
+        code, out = post(f"{base}/ingest/github", None, {**gh_hdr, "X-Hub-Signature-256": sign("gh-secret", raw, "sha256=")}, raw=raw)
         am = rec.paths("/api/v2/alerts")
         lab = am[-1]["body"][0]["labels"] if len(am) > n else {}
         check("github: signed default-branch failure -> P1 CIWorkflowFailed on shopkit", code == 200 and lab.get("alertname") == "CIWorkflowFailed"
               and lab.get("severity") == "P1" and lab.get("project") == "shopkit", str(out))
         raw = json.dumps(ok).encode()
-        sig = "sha256=" + hmac.new(b"gh-secret", raw, hashlib.sha256).hexdigest()
-        code, out = post(f"{base}/ingest/github", None, {**gh_hdr, "X-Hub-Signature-256": sig}, raw=raw)
+        code, out = post(f"{base}/ingest/github", None, {**gh_hdr, "X-Hub-Signature-256": sign("gh-secret", raw, "sha256=")}, raw=raw)
         am = rec.paths("/api/v2/alerts")
         check("github: later success resolves the same alert (endsAt, same labels)", code == 200 and bool(am[-1]["body"][0].get("endsAt"))
               and am[-1]["body"][0]["labels"] == lab, str(am[-1:]))
         pr = {**fail, "workflow_run": {**fail["workflow_run"], "event": "pull_request"}}
         raw = json.dumps(pr).encode()
-        sig = "sha256=" + hmac.new(b"gh-secret", raw, hashlib.sha256).hexdigest()
-        code, out = post(f"{base}/ingest/github", None, {**gh_hdr, "X-Hub-Signature-256": sig}, raw=raw)
-        check("github: pull request run ignored (202)", code == 202 and not out.get("accepted"), str(out))
+        code, out = post(f"{base}/ingest/github", None, {**gh_hdr, "X-Hub-Signature-256": sign("gh-secret", raw, "sha256=")}, raw=raw)
+        check("github: signed pull request run ignored (202)", code == 202 and not out.get("accepted"), str(out))
         raw = b'{"zen": "hi"}'
-        sig = "sha256=" + hmac.new(b"gh-secret", raw, hashlib.sha256).hexdigest()
-        code, out = post(f"{base}/ingest/github", None, {**auth, "X-GitHub-Event": "ping", "X-Hub-Signature-256": sig}, raw=raw)
-        check("github: ping ignored (202)", code == 202, str(out))
+        code, out = post(f"{base}/ingest/github", None, {"X-GitHub-Event": "ping", "X-Hub-Signature-256": sign("gh-secret", raw, "sha256=")}, raw=raw)
+        check("github: signed ping ignored (202)", code == 202, str(out))
+        code, out = post(f"{base}/ingest/github", None, {"X-GitHub-Event": "ping"}, raw=raw)
+        check("github: unsigned ping -> 401 (nothing reveals what is configured)", code == 401, str(out))
         del os.environ["GITHUB_WEBHOOK_SECRET"]
-        # unmatched event ignored, unknown mapping ignored
-        code, out = post(f"{base}/ingest/sentry", {"action": "assigned"}, {**auth, "Sentry-Hook-Resource": "issue"})
-        check("unmatched event ignored (202)", code == 202 and not out.get("accepted"), str(out))
-        # email
+        code, out = post(f"{base}/ingest/sentry", {"action": "assigned"}, {**auth, **s_hdr})
+        check("unmatched event with the ingest token ignored (202)", code == 202 and not out.get("accepted"), str(out))
+        code, out = post(f"{base}/ingest/nope", {"a": 1})
+        check("unknown /ingest/<name> without auth -> 401", code == 401, str(out))
+        # email: a mapping without verify needs the bearer token (header only)
         email = {"from": "Supabase <noreply@supabase.com>", "subject": "Project abcdefghijklmnopqrst is running out of disk space", "text": "85%", "received_at": "2026-12-24T08:00:00Z"}
+        code, _ = post(f"{base}/ingest/email", email)
+        check("unsigned mapping: no token -> 401", code == 401)
+        code, _ = post(f"{base}/ingest/email?token=in-tok", email)
+        check("unsigned mapping: ?token= refused unless the mapping sets accept_query_token", code == 401)
+        code, _ = post(f"{base}/ingest/email", email, {"Authorization": "Bearer ad-tok"})
+        check("unsigned mapping: the admin token is not an ingest token", code == 401)
         code, out = post(f"{base}/ingest/email", email, auth)
         check("email ingest -> SupabaseDiskUsageHigh on supabase-main", code == 200 and out["alert"]["labels"].get("resource") == "supabase-main"
               and out["alert"]["labels"]["alertname"] == "SupabaseDiskUsageHigh", str(out))
+        qmap = {"provider": "legacy-cron", "kind": "webhook", "name": "legacy-cron", "accept_query_token": True, "alert": {"alertname": "CronFailed", "severity": "P1"}}
+        cfg["ingest"]["mappings"].append(qmap)
+        code, _ = post(f"{base}/ingest/legacy-cron?token=in-tok", {"job": "x"})
+        code2, _ = post(f"{base}/ingest/legacy-cron?token=wrong", {"job": "x"})
+        check("accept_query_token: ?token=<ingest token> accepted, wrong token 401", code == 200 and code2 == 401, f"{code} {code2}")
+        cfg["ingest"]["mappings"].remove(qmap)
         # Alertmanager down -> 502 (so the sender retries)
         cfg["ingest"]["alertmanager_url"] = "http://127.0.0.1:9"
         code, _ = post(f"{base}/ingest/email", email, auth)
@@ -310,11 +336,10 @@ def section_relay() -> None:
         new = rec.requests[before:]
         feishu = [r for r in new if r["path"] == "/feishu"]
         tg = [r for r in new if r["path"].startswith("/bottok/sendMessage")]
-        check("P0 delivered to every channel of p0_prod", code == 200 and len(feishu) == 1 and len(tg) == 1, str([r["path"] for r in new]))
+        check("P0 delivered to every webhook of notify.P0", code == 200 and len(feishu) == 1 and len(tg) == 1, str([r["path"] for r in new]))
         check("P0 card mentions on-call (feishu <at>)", feishu and "<at id=ou_oncall></at>" in json.dumps(feishu[0]["body"], ensure_ascii=False))
         check("card shows resource/provider", feishu and "supabase-main" in json.dumps(feishu[0]["body"], ensure_ascii=False))
         check("telegram gets chat_id from env", tg and tg[0]["body"].get("chat_id") == "-100")
-        # resolved: no mention
         resolved = {**am_payload, "status": "resolved", "alerts": [{**am_payload["alerts"][0], "status": "resolved"}]}
         before = len(rec.requests)
         post(f"{base}/webhook/alertmanager", resolved, auth)
@@ -327,28 +352,44 @@ def section_relay() -> None:
         d = [r for r in rec.requests[before:] if r["path"] == "/discord"]
         check("P1 -> discord embed with title annotation and link", d and "ZeroDivisionError" in json.dumps(d[0]["body"]) and "acme.sentry.io" in json.dumps(d[0]["body"]))
 
+        # card injection: external text can neither mention everyone nor add links / buttons
+        evil = {"alerts": [{"status": "firing", "labels": {"alertname": "Inject", "severity": "P0", "project": "x<at id=all></at>"},
+                            "annotations": {"summary": "hi <at id=all></at> [click](https://evil.example)", "description": "**owned** <font color=red>x</font>",
+                                            "url": "javascript:alert(1)", "runbook_url": "http://plain-http.example/runbook"}}]}
+        before = len(rec.requests)
+        post(f"{base}/webhook/alertmanager", evil, auth)
+        fe = [r for r in rec.requests[before:] if r["path"] == "/feishu"]
+        body = fe[0]["body"]["card"] if fe else {}
+        content = body.get("elements", [{}])[0].get("content", "")
+        check("feishu: injected <at id=all> and Markdown link are escaped", fe and "<at id=all>" not in content and "](https://evil.example)" not in content
+              and "&#60;at id=all&#62;" in content and "<font" not in content, content)
+        check("feishu: the configured mention is still there", "<at id=ou_oncall></at>" in content, content)
+        check("buttons only for https URLs (javascript: and http: dropped)", not [e for e in body.get("elements", []) if e.get("tag") == "action"], json.dumps(body)[:400])
+
         # P2 -> buffered, not sent
-        p2 = {"alerts": [{"status": "firing", "labels": {"alertname": "CertificateExpiring", "severity": "P2", "project": "shopkit"}, "annotations": {"summary": "TLS expires in 10 days"}, "fingerprint": "fp2"},
+        p2 = {"alerts": [{"status": "firing", "labels": {"alertname": "CertificateExpiring", "severity": "P2", "project": "shopkit"}, "annotations": {"summary": "TLS expires in 10 days"},
+                          "fingerprint": "fp2", "startsAt": "2026-12-24T01:00:00Z"},
                          {"status": "firing", "labels": {"alertname": "ProbeSlow", "severity": "P2", "project": "ledger"}, "annotations": {"summary": "slow"}, "fingerprint": "fp3"}]}
         before = len(rec.requests)
         code, out = post(f"{base}/webhook/alertmanager", p2, auth)
         check("P2 buffered (nothing sent)", code == 200 and not [r for r in rec.requests[before:] if r["path"] == "/slack"], str(out))
         check("buffer persisted to state file", len(json.load(open(state))["digest_firing"]) == 2)
         post(f"{base}/webhook/alertmanager", {"alerts": [{**p2["alerts"][1], "status": "resolved"}]}, auth)
-        code, body = get(f"{base}/digest?token=hub-token")
-        check("GET /digest shows 1 firing, 1 resolved", json.loads(body)["resolved_since_last"] == 1 and len(json.loads(body)["firing"]) == 1, body)
-        # restart: state survives
+        code, body = get(f"{base}/digest", admin)
+        check("GET /digest (admin) shows 1 firing, 1 resolved", code == 200 and json.loads(body)["resolved_since_last"] == 1 and len(json.loads(body)["firing"]) == 1, body)
         relay_app.DIGEST.__init__()
         relay_app.DIGEST.load(state)
         check("restart keeps the digest buffer", len(relay_app.DIGEST.firing) == 1 and len(relay_app.DIGEST.resolved) == 1)
         before = len(rec.requests)
-        code, out = post(f"{base}/digest/flush", {}, auth)
+        code, out = post(f"{base}/digest/flush", {}, admin)
         sl = [r for r in rec.requests[before:] if r["path"] == "/slack"]
-        check("POST /digest/flush sends one digest card to p2_digest", code == 200 and len(sl) == 1 and "P2 汇总" in json.dumps(sl[0]["body"], ensure_ascii=False), str(out))
-        check("digest lists the firing alert and the resolved count", sl and "TLS expires" in json.dumps(sl[0]["body"], ensure_ascii=False) and "ProbeSlow" in json.dumps(sl[0]["body"]))
-        code, out = post(f"{base}/digest/flush", {}, auth)
+        txt = json.dumps(sl[0]["body"], ensure_ascii=False) if sl else ""
+        check("POST /digest/flush sends one digest card to notify.P2", code == 200 and len(sl) == 1 and "P2 汇总" in txt, str(out))
+        check("digest lists the firing alert and the resolved count", "TLS expires" in txt and "ProbeSlow" in txt)
+        check("digest times are in hub.timezone (01:00Z -> 09:00 Asia/Shanghai), not UTC", "12-24 09:00 (Asia/Shanghai)" in txt and "UTC" not in txt, txt[:600])
+        check("digest card mentions nobody (P2 never pages)", "<@U123>" not in txt and "U123" not in txt, txt[:600])
+        code, out = post(f"{base}/digest/flush", {}, admin)
         check("second flush keeps still-firing items, clears resolved", out.get("firing") == 1 and out.get("resolved") == 0, str(out))
-        # digest schedule
         import datetime
         from zoneinfo import ZoneInfo
         relay_app.DIGEST.last_digest_day = ""
@@ -358,31 +399,122 @@ def section_relay() -> None:
         relay_app.DIGEST.last_digest_day = "2026-12-24"
         check("digest not due twice a day", not relay_app.digest_due(cfg, at9))
 
-        # heartbeats
-        code, _ = get(f"{base}/heartbeat/nightly-export?token=hub-token")
-        check("declared heartbeat accepted", code == 200)
-        code, _ = get(f"{base}/heartbeat/unknown?token=hub-token")
+        # heartbeats: header only
+        code, _ = get(f"{base}/heartbeat/nightly-export", auth)
+        check("declared heartbeat accepted (Authorization header)", code == 200)
+        code, _ = get(f"{base}/heartbeat/nightly-export?token=in-tok")
+        check("heartbeat with ?token= -> 401", code == 401)
+        code, _ = get(f"{base}/heartbeat/unknown", auth)
         check("undeclared heartbeat 404", code == 404)
         code, metrics = get(f"{base}/metrics")
+        check("/metrics without the admin token -> 401", code == 401)
+        code, metrics = get(f"{base}/metrics", admin)
         check("heartbeat exported as keel_heartbeat_last_seen_timestamp_seconds", 'keel_heartbeat_last_seen_timestamp_seconds{heartbeat="nightly-export",project="nichepop"}' in metrics)
-        check("ingest counters exported", 'keel_hub_ingest_total{mapping="sentry.webhook",result="accepted"}' in metrics)
-        check("per-channel counters exported", 'keel_alert_relay_channel_deliveries_total{route="p0_prod",channel="telegram",status="delivered"}' in metrics)
-        # watchdog
+        check("ingest counters exported", 'keel_hub_ingest_total{mapping="sentry.webhook",result="accepted"}' in metrics and 'result="rejected"' in metrics)
+        check("per-channel counters exported", 'keel_alert_relay_channel_deliveries_total{severity="P0",channel="telegram",status="delivered"}' in metrics)
+
+        # dead-man's switch: pinged only when the Watchdog arrives
+        relay_app._LAST_WATCHDOG_PING[0] = 0.0
+        check("no dead-man ping before any Watchdog", not rec.paths("/deadman"))
         code, out = post(f"{base}/webhook/watchdog", {"alerts": [{"labels": {"alertname": "Watchdog"}}]}, auth)
-        check("watchdog pings the outbound dead-man switch", code == 200 and out.get("pinged") and rec.paths("/deadman"), str(out))
-        # legacy sentry endpoint still works
-        code, out = post(f"{base}/webhook/sentry", {"project_slug": "web", "level": "error", "event": {"title": "legacy"}}, auth)
-        check("deprecated /webhook/sentry still delivers", code == 200, str(out))
+        check("Watchdog arrival pings the dead-man switch", code == 200 and out.get("pinged") and len(rec.paths("/deadman")) == 1, str(out))
+        code, out = post(f"{base}/webhook/watchdog", {"alerts": [{"labels": {"alertname": "Watchdog"}}]}, auth)
+        check("... at most once a minute", not out.get("pinged") and len(rec.paths("/deadman")) == 1, str(out))
+        check("the relay has no background dead-man thread", not hasattr(relay_app, "start_deadman_thread") and "deadman" not in [t.name for t in threading.enumerate()])
+        code, out = post(f"{base}/webhook/sentry", {"project_slug": "web"}, auth)
+        check("removed /webhook/sentry -> 404", code == 404, str(code))
+        code, _ = get(f"{base}/verify/sentry/abc", admin)
+        check("removed /verify/sentry -> 404", code == 404, str(code))
     finally:
         srv.shutdown()
-        for k in ("ALERT_RELAY_WEBHOOK_TOKEN", "DEADMAN_HEARTBEAT_URL", "TELEGRAM_API_URL"):
+        for k in ("DEADMAN_HEARTBEAT_URL", "TELEGRAM_API_URL", "SENTRY_CLIENT_SECRET"):
             os.environ.pop(k, None)
+
+
+def section_reload() -> None:
+    print("\n[4] atomic reload under load, workers follow the config")
+    td = pathlib.Path(tempfile.mkdtemp(prefix="keel-reload-"))
+    rec = Recorder()
+    cfg_file = td / "config.json"
+    base_cfg = {"stack_name": "r", "retry_delay_seconds": 0, "notify": {"P0": [{"channel": "feishu", "webhook_env": "T_R"}], "P1": [{"channel": "feishu", "webhook_env": "T_R"}], "P2": []},
+                "ingest": {"alertmanager_url": rec.url, "mappings": [{"provider": "x", "kind": "webhook", "name": "x", "alert": {"alertname": "X", "severity": "P1"}}], "lookups": {}}}
+    cfg_file.write_text(json.dumps(base_cfg))
+    os.environ.update({"ALERT_RELAY_CONFIG": str(cfg_file), "T_R": f"{rec.url}/r"})
+    holder = relay_app.ConfigHolder(relay_app.load_config())
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), relay_app.make_handler(holder))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    auth = {"Authorization": "Bearer in-tok"}
+    admin = {"Authorization": "Bearer ad-tok"}
+    # readers inside the process see either the old or the new config, never an empty one
+    stop = threading.Event()
+    seen_bad = [0]
+    reads = [0]
+
+    def reader():
+        while not stop.is_set():
+            c = holder.get()
+            reads[0] += 1
+            if not (c.get("ingest") or {}).get("mappings") or not c.get("notify"):
+                seen_bad[0] += 1
+
+    import sys as _sys
+    old_interval = _sys.getswitchinterval()
+    _sys.setswitchinterval(1e-5)
+    threads = [threading.Thread(target=reader) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for _ in range(200):
+        relay_app.reload_config(holder)
+    stop.set()
+    for t in threads:
+        t.join()
+    _sys.setswitchinterval(old_interval)
+    check(f"200 reloads with 4 concurrent readers: no empty config seen ({reads[0]} reads)", seen_bad[0] == 0 and reads[0] > 0, str(seen_bad[0]))
+    # and over HTTP: events keep being accepted while reloads run
+    results: list[int] = []
+    stop.clear()
+
+    def sender():
+        while not stop.is_set():
+            results.append(post(f"{base}/ingest/x", {"a": 1}, auth)[0])
+
+    def reloader():
+        while not stop.is_set():
+            post(f"{base}/-/reload", {}, admin)
+
+    ts = [threading.Thread(target=sender) for _ in range(4)] + [threading.Thread(target=reloader) for _ in range(2)]
+    for t in ts:
+        t.start()
+    time.sleep(3)
+    stop.set()
+    for t in ts:
+        t.join()
+    check(f"ingest during concurrent reloads: every event accepted ({len(results)} requests)", results and all(c == 200 for c in results), str(sorted(set(results))))
+    # workers follow the config: digest off -> on -> off
+    out = relay_app.reload_config(holder)
+    check("digest off: no digest worker", "p2-digest" not in out["workers"], str(out))
+    cfg_file.write_text(json.dumps({**base_cfg, "digest": {"mode": "relay", "at": "23:59"}}))
+    code, out = post(f"{base}/-/reload", {}, admin)
+    time.sleep(0.2)
+    names = [t.name for t in threading.enumerate()]
+    check("reload with digest on starts the digest worker", code == 200 and out["workers"] == ["p2-digest"] and "p2-digest" in names, f"{out} {names}")
+    cfg_file.write_text(json.dumps(base_cfg))
+    code, out = post(f"{base}/-/reload", {}, admin)
+    time.sleep(0.3)
+    names = [t.name for t in threading.enumerate()]
+    check("reload with digest off stops it", out["workers"] == [] and "p2-digest" not in names, f"{out} {names}")
+    relay_app.WORKERS.stop()
+    srv.shutdown()
+    for k in ("ALERT_RELAY_CONFIG", "T_R", "ALERT_RELAY_INGEST_TOKEN", "ALERT_RELAY_ADMIN_TOKEN"):
+        os.environ.pop(k, None)
 
 
 def main() -> int:
     section_engine()
     section_mapping_conformance()
     section_relay()
+    section_reload()
     print(f"\nRelay hub summary: {PASSED}/{PASSED + FAILED} checks passed, {FAILED} failed.")
     return 1 if FAILED else 0
 

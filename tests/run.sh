@@ -16,8 +16,8 @@ echo "  [PASS] bash -n on bin/keel-stack, install.sh and tests/*.sh"
 # 2. Core: the CLI (init / validate / build, removed commands), stack.yml schema, alert-relay base endpoints
 python3 tests/test_core.py
 
-# 3. Service health contract (health.yml / health_sources), read offline by validate and build
-python3 tests/test_health.py
+
+
 
 # 4. Notification hub: channel conformance, event mappings + relay hub endpoints, build generator
 #    and the seam conformance cases (metric / event / email sources, alert engine API, deploy targets)

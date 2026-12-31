@@ -199,17 +199,36 @@ def _sender_address(raw: str) -> str:
     return (m.group(1) if m else raw).strip().lower()
 
 
+def signature_secret_env(mapping: dict[str, Any]) -> str:
+    """Environment variable holding the signing secret of a mapping that declares `verify` ("" if none)."""
+    for spec in (mapping.get("verify") or {}).values():
+        if isinstance(spec, dict) and spec.get("secret_env"):
+            return str(spec["secret_env"])
+    return ""
+
+
+def missing_secret(mapping: dict[str, Any], secrets: dict[str, str]) -> str:
+    """The secret variable a mapping's `verify` needs but the environment leaves empty ("" when fine)."""
+    if not mapping.get("verify"):
+        return ""
+    env = signature_secret_env(mapping)
+    if not env:
+        return "<verify.*.secret_env>"
+    return "" if str(secrets.get(env, "") or "").strip() else env
+
+
 def verify_request(mapping: dict[str, Any], raw: bytes, headers: dict[str, str], secrets: dict[str, str], now: float | None = None) -> tuple[bool, str]:
-    """Check a provider signature when the mapping declares one and its secret is set."""
+    """Check the provider signature a mapping declares. Fail closed: an empty secret rejects the event."""
     v = mapping.get("verify") or {}
     if not v:
         return True, "no signature configured"
+    absent = missing_secret(mapping, secrets)
+    if absent:
+        return False, f"signature secret {absent} is not set; event rejected"
     hdrs = {str(k).lower(): str(val) for k, val in headers.items()}
     if "hmac_sha256" in v:
         spec = v["hmac_sha256"]
         secret = secrets.get(str(spec.get("secret_env") or ""), "")
-        if not secret:
-            return True, "signature secret not set; relay token only"
         got = hdrs.get(str(spec.get("header") or "").lower(), "")
         want = str(spec.get("prefix") or "") + hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
         return (hmac.compare_digest(got, want), "hmac ok" if hmac.compare_digest(got, want) else "bad hmac signature")
@@ -217,8 +236,6 @@ def verify_request(mapping: dict[str, Any], raw: bytes, headers: dict[str, str],
         # Header "t=<unix>,v1=<hex>"; signed text "<t>.<body>" (the scheme Stripe uses).
         spec = v["timestamped_hmac_sha256"]
         secret = secrets.get(str(spec.get("secret_env") or ""), "")
-        if not secret:
-            return True, "signature secret not set; relay token only"
         header = hdrs.get(str(spec.get("header") or "").lower(), "")
         parts: dict[str, list[str]] = {}
         for item in header.split(","):
@@ -316,6 +333,13 @@ def validate_mapping(m: dict[str, Any]) -> list[str]:
         parse_duration((m.get("resolve") or {}).get("after"), 0)
     except ValueError as exc:
         errs.append(f"{label}: {exc}")
+    if "accept_query_token" in m:
+        if not isinstance(m["accept_query_token"], bool):
+            errs.append(f"{label}: accept_query_token must be true or false")
+        elif m["accept_query_token"] and m.get("verify"):
+            errs.append(f"{label}: accept_query_token is only for senders without a signature; this mapping declares verify")
+    if m.get("verify") and not signature_secret_env(m):
+        errs.append(f"{label}: verify needs secret_env (the variable holding the signing secret)")
     for key in (alert.get("labels") or {}):
         if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", str(key)):
             errs.append(f"{label}: invalid label name {key!r}")

@@ -1,4 +1,4 @@
-"""Self-hosted target: your own Prometheus + Alertmanager (or the reference Compose in docs)."""
+"""Self-hosted target: your own Prometheus + Alertmanager."""
 from __future__ import annotations
 
 from typing import Any

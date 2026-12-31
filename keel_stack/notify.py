@@ -30,17 +30,45 @@ def _html_escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+# ---------------------------------------------------------------------------
+# External text. Alert labels and annotations come from outside (Sentry issue titles, GitHub
+# workflow names, email subjects). The relay wraps every such value with untrusted(); each
+# channel escapes those segments in its own render (Channel.escape), so external text can never
+# become a mention (<at id=all>, <!channel>, @everyone) or a link in a card.
+# ---------------------------------------------------------------------------
+_U_OPEN, _U_CLOSE = "\ue000", "\ue001"
+_HOLD_OPEN, _HOLD_CLOSE = "\ue002", "\ue003"
+_UNTRUSTED_RE = re.compile("\ue000(.*?)\ue001", re.S)
+_MARKERS_RE = re.compile("[\ue000-\ue003]")
+_SAFE_URL_RE = re.compile(r"^https://[^\s<>\"'`()\[\]{}|\\^]+$")
+
+
+def untrusted(value: Any) -> str:
+    """Mark external text: channels escape it, so it renders literally."""
+    return _U_OPEN + _MARKERS_RE.sub("", str(value)) + _U_CLOSE
+
+
+def plain(text: str) -> str:
+    """Text without the untrusted markers (for channels that take raw text)."""
+    return _MARKERS_RE.sub("", str(text))
+
+
+def safe_url(url: Any) -> bool:
+    """Links and buttons only point at https URLs without characters that could break markup."""
+    return bool(_SAFE_URL_RE.match(str(url or "").strip()))
+
+
 def _md_to_telegram_html(text: str) -> str:
     """The small Markdown subset cards use (**bold**, `code`, [text](url)) -> Telegram HTML."""
     out = _html_escape(text)
-    out = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", lambda m: f'<a href="{m.group(2).replace(chr(34), "%22")}">{m.group(1)}</a>', out)
+    out = re.sub(r"\[([^\]]+)\]\((https://[^)\s]+)\)", lambda m: f'<a href="{m.group(2).replace(chr(34), "%22")}">{m.group(1)}</a>', out)
     out = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", out)
     out = re.sub(r"`([^`]+)`", r"<code>\1</code>", out)
     return out
 
 
 def _md_to_slack(text: str) -> str:
-    out = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r"<\2|\1>", text)
+    out = re.sub(r"\[([^\]]+)\]\((https://[^)\s]+)\)", r"<\2|\1>", text)
     return re.sub(r"\*\*(.+?)\*\*", r"*\1*", out)
 
 
@@ -71,67 +99,6 @@ def sign_feishu(payload: dict[str, Any], sign_secret: str, timestamp: int | None
     return out
 
 
-def build_observability_links(
-    grafana_url: str,
-    service: str = "",
-    trace_id: str = "",
-    center_ts: float | None = None,
-    window_minutes: int = 5,
-    runbook_url: str = "",
-    has_loki: bool = True,
-    has_tempo: bool = False,
-) -> dict[str, str]:
-    base = (grafana_url or "http://127.0.0.1:3000").strip().rstrip("/")
-    now_s = time.time() if center_ts is None else float(center_ts)
-    from_ms = int((now_s - window_minutes * 60) * 1000)
-    to_ms = int((now_s + window_minutes * 60) * 1000)
-
-    links: dict[str, str] = {}
-    dash_params = {"from": str(from_ms), "to": str(to_ms)}
-    if service:
-        dash_params["var-service"] = service
-    links["grafana"] = f"{base}/d/keel-saas-overview/saas-service-overview?{urllib.parse.urlencode(dash_params)}"
-
-    if has_loki:
-        if trace_id:
-            expr = f'{{service_name=~".+"}} |= "{trace_id}"'
-        elif service:
-            expr = f'{{service_name="{service}"}}'
-        else:
-            expr = '{job=~".+"}'
-        left = json.dumps(
-            {
-                "datasource": "Loki",
-                "queries": [{"refId": "A", "expr": expr}],
-                "range": {"from": str(from_ms), "to": str(to_ms)},
-            },
-            separators=(",", ":"),
-        )
-        links["loki"] = f"{base}/explore?{urllib.parse.urlencode({'orgId': '1', 'left': left})}"
-
-    if has_tempo:
-        if trace_id:
-            q: dict[str, Any] = {"refId": "A", "queryType": "traceql", "query": trace_id}
-        elif service:
-            q = {"refId": "A", "queryType": "traceql", "query": f'{{resource.service.name="{service}"}}'}
-        else:
-            q = {"refId": "A", "queryType": "traceql", "query": "{status=error}"}
-        left = json.dumps(
-            {
-                "datasource": "Tempo",
-                "queries": [q],
-                "range": {"from": str(from_ms), "to": str(to_ms)},
-            },
-            separators=(",", ":"),
-        )
-        links["tempo"] = f"{base}/explore?{urllib.parse.urlencode({'orgId': '1', 'left': left})}"
-
-    if runbook_url:
-        links["runbook"] = runbook_url.strip()
-
-    return links
-
-
 def severity_color(severity: str, status: str = "firing") -> str:
     if status.lower() == "resolved":
         return "green"
@@ -147,10 +114,16 @@ def severity_color(severity: str, status: str = "firing") -> str:
 # Channel interface. Every notification channel implements the same four methods,
 # and is looked up by name in CHANNELS (the only place channel names appear):
 #
-#   config_errors(entry, env) -> [problems]   is this route entry usable? (doctor, build)
+#   config_errors(entry, env) -> [problems]   is this route entry usable? (validate)
 #   target(entry, env)        -> Target       where to POST (+ chat id / signing secret)
 #   render(card, target)      -> payload      JSON body for one alert group
 #   receipt(status, body)     -> (ok, retryable, detail)
+#
+# render() must escape external text: Card.message marks it with untrusted(), and
+# Channel.text(card.message, convert) applies the channel's escape() to those segments only
+# (convert turns the relay's own Markdown subset into the channel's markup). `unsafe_output`
+# lists what an injected mention or link would look like in this channel; the shared
+# conformance test feeds hostile text through render() and asserts none of it survives.
 #
 # `send_reliable` owns HTTP, retries and fallback for all of them. Adding a channel =
 # one subclass + register_channel(); tests/test_channels.py runs every registered
@@ -171,6 +144,10 @@ class Card:
     links: dict[str, str] = field(default_factory=dict)
     meta: dict[str, Any] = field(default_factory=dict)
     mentions: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        # Buttons and quick links only point at https URLs (annotations come from outside).
+        self.links = {k: str(v).strip() for k, v in (self.links or {}).items() if safe_url(v)}
 
     def body_with_links(self) -> str:
         parts = [f"[{LINK_LABELS[k]}]({self.links[k]})" for k in LINK_ORDER if self.links.get(k)]
@@ -218,6 +195,30 @@ class Channel:
     sample_ok: tuple[int, str] = (200, "")
     #: required_env keys whose values the channel API expects inside the JSON body
     in_body_env: tuple[str, ...] = ()
+    #: strings that would mention people or create links if external text reached the channel unescaped
+    unsafe_output: tuple[str, ...] = ()
+    #: webhook URLs of this channel (notify entries without `channel` are detected from the URL)
+    url_pattern: str = ""
+    #: a URL the pattern accepts (used by the shared conformance test)
+    sample_url: str = ""
+
+    def escape(self, text: str) -> str:
+        """Escape external text for this channel's markup. Raw JSON channels keep it as is."""
+        return text
+
+    def text(self, message: str, convert: Any = None) -> str:
+        """message with untrusted segments escaped and the relay's Markdown converted by `convert`."""
+        held: list[str] = []
+
+        def hold(m: Any) -> str:
+            held.append(self.escape(m.group(1)))
+            return f"{_HOLD_OPEN}{len(held) - 1}{_HOLD_CLOSE}"
+
+        out = _UNTRUSTED_RE.sub(hold, str(message)).replace(_U_OPEN, "").replace(_U_CLOSE, "")
+        if convert:
+            out = convert(out)
+        out = re.sub("\ue002(\\d+)\ue003", lambda m: held[int(m.group(1))], out)
+        return _MARKERS_RE.sub("", out)
 
     def config_errors(self, entry: dict[str, Any], env: dict[str, str]) -> list[str]:
         errs = []
@@ -237,8 +238,8 @@ class Channel:
             "event": card.event,
             "severity": card.severity,
             "status": card.status,
-            "title": card.title,
-            "message": _truncate(card.message, self.max_chars),
+            "title": plain(card.title),
+            "message": _truncate(self.text(card.message), self.max_chars),
             "links": card.links,
             "meta": card.meta,
             "mentions": card.mentions,
@@ -251,14 +252,22 @@ class Channel:
 
 class FeishuChannel(Channel):
     name = "feishu"
+    url_pattern = r"^https://open\.(feishu\.cn|larksuite\.com)/open-apis/bot/v2/hook/"
+    sample_url = "https://open.feishu.cn/open-apis/bot/v2/hook/0000"
     sample_ok = (200, '{"code": 0, "msg": "success"}')
     max_chars = FEISHU_MAX_CHARS
+    unsafe_output = ("<at id=all>", "<at id=", "[x](https://evil.example)", "<font")
+    # Feishu card Markdown decodes HTML entities; these characters start tags, emphasis or links.
+    _ESCAPES = {c: f"&#{ord(c)};" for c in "&<>*_~[]()#`\\|"}
+
+    def escape(self, text: str) -> str:
+        return "".join(self._ESCAPES.get(c, c) for c in text)
 
     def target(self, entry: dict[str, Any], env: dict[str, str]) -> Target:
         return Target(url=_env_get(env, entry.get("webhook_env")), sign_secret=_env_get(env, entry.get("sign_secret_env")))
 
     def render(self, card: Card, target: Target) -> dict[str, Any]:
-        content = _truncate(card.body_with_links(), self.max_chars)
+        content = _truncate(self.text(card.body_with_links()), self.max_chars)
         if card.mentions:
             content += "\n" + " ".join(f"<at id={m}></at>" for m in card.mentions)
         elements: list[dict[str, Any]] = [{"tag": "markdown", "content": content}]
@@ -278,7 +287,7 @@ class FeishuChannel(Channel):
             "msg_type": "interactive",
             "card": {
                 "config": {"wide_screen_mode": True},
-                "header": {"title": {"tag": "plain_text", "content": card.title}, "template": card.color},
+                "header": {"title": {"tag": "plain_text", "content": plain(card.title)}, "template": card.color},
                 "elements": elements,
             },
         }
@@ -308,17 +317,25 @@ BUTTON_LABELS = {"grafana": "Grafana 现场", "loki": "Loki 日志", "tempo": "T
 
 class SlackChannel(Channel):
     name = "slack"
+    url_pattern = r"^https://hooks\.slack\.com/"
+    sample_url = "https://hooks.slack.com/services/T0/B0/x"
     sample_ok = (200, "ok")
     max_chars = SLACK_MAX_CHARS
+    unsafe_output = ("<!channel>", "<!here>", "<!everyone>", "<https://evil.example|x>", "<@U999>")
+
+    def escape(self, text: str) -> str:
+        # Slack mrkdwn: escaping &, < and > disables <!channel>, <@user> and <url|text> links.
+        return _html_escape(text)
 
     def render(self, card: Card, target: Target) -> dict[str, Any]:
-        text = _md_to_slack(card.body_with_links())
+        text = self.text(card.body_with_links(), _md_to_slack)
         if card.mentions:
             text += "\n" + " ".join(_slack_mention(m) for m in card.mentions)
+        title = plain(card.title)
         return {
-            "text": f"{card.title}\n{_truncate(text, self.max_chars)}",
+            "text": f"{self.escape(title)}\n{_truncate(text, self.max_chars)}",
             "blocks": [
-                {"type": "header", "text": {"type": "plain_text", "text": card.title[:150]}},
+                {"type": "header", "text": {"type": "plain_text", "text": title[:150]}},
                 {"type": "section", "text": {"type": "mrkdwn", "text": _truncate(text, self.max_chars)}},
             ],
         }
@@ -340,18 +357,33 @@ class SlackChannel(Channel):
 
 class TelegramChannel(Channel):
     name = "telegram"
+    url_pattern = r"^https://api\.telegram\.org/bot[^/]+/sendMessage\?(.*&)?chat_id="
+    sample_url = "https://api.telegram.org/bot123:abc/sendMessage?chat_id=-100"
     sample_ok = (200, '{"ok": true, "result": {}}')
     max_chars = TELEGRAM_MAX_CHARS
     required_env = ("bot_token_env", "chat_id_env")
     in_body_env = ("chat_id_env",)
+    unsafe_output = ('<a href="https://evil.example"', "<b>owned</b>")
+
+    def config_errors(self, entry: dict[str, Any], env: dict[str, str]) -> list[str]:
+        if entry.get("webhook_env"):   # one URL: https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>
+            return [] if _env_get(env, entry["webhook_env"]) else [f"{self.name}: environment variable {entry['webhook_env']} is not set"]
+        return super().config_errors(entry, env)
 
     def target(self, entry: dict[str, Any], env: dict[str, str]) -> Target:
+        url = _env_get(env, entry.get("webhook_env"))
+        if url:
+            chat = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("chat_id", [""])[0]
+            return Target(url=url, chat_id=chat or _env_get(env, entry.get("chat_id_env")))
         token = _env_get(env, entry.get("bot_token_env"))
         base = (_env_get(env, "TELEGRAM_API_URL") or "https://api.telegram.org").rstrip("/")
         return Target(url=f"{base}/bot{token}/sendMessage" if token else "", chat_id=_env_get(env, entry.get("chat_id_env")))
 
+    def escape(self, text: str) -> str:
+        return _html_escape(text)
+
     def render(self, card: Card, target: Target) -> dict[str, Any]:
-        text = f"<b>{_html_escape(card.title)}</b>\n{_md_to_telegram_html(card.body_with_links())}"
+        text = f"<b>{_html_escape(plain(card.title))}</b>\n{self.text(card.body_with_links(), _md_to_telegram_html)}"
         if card.mentions:
             text += "\n" + " ".join(_html_escape(m if m.startswith("@") else f"@{m}") for m in card.mentions)
         return {"chat_id": target.chat_id, "text": _truncate(text, self.max_chars), "parse_mode": "HTML", "disable_web_page_preview": True}
@@ -371,15 +403,23 @@ class TelegramChannel(Channel):
 
 class DiscordChannel(Channel):
     name = "discord"
+    url_pattern = r"^https://(discord|discordapp)\.com/api/webhooks/"
+    sample_url = "https://discord.com/api/webhooks/1/x"
     sample_ok = (204, "")
     max_chars = DISCORD_EMBED_MAX_CHARS
+    unsafe_output = ("@everyone", "@here", "[x](https://evil.example)", "<@U999>")
+
+    def escape(self, text: str) -> str:
+        # Backslash-escape Markdown; break @everyone / @here and <@id> mentions with a zero-width space.
+        out = re.sub(r"([\\*_~`|>\[\]()#<-])", r"\\\1", text)
+        return re.sub(r"@(everyone|here)", "@\u200b\\1", out)
 
     def render(self, card: Card, target: Target) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "embeds": [
                 {
-                    "title": card.title[:256],
-                    "description": _truncate(card.body_with_links(), self.max_chars),
+                    "title": plain(card.title)[:256],
+                    "description": _truncate(self.text(card.body_with_links()), self.max_chars),
                     "color": DISCORD_COLORS.get(card.color, 0x3498DB),
                     "timestamp": _now_iso(),
                 }
@@ -417,13 +457,13 @@ class PagerDutyChannel(Channel):
         return {
             "routing_key": target.routing_key,
             "event_action": "resolve" if card.meta.get("status") == "resolved" or card.status == "resolved" else "trigger",
-            "dedup_key": str(card.meta.get("dedup_key") or f"keel-stack-{card.event}-{card.title[:64]}"),
+            "dedup_key": str(card.meta.get("dedup_key") or f"keel-stack-{card.event}-{plain(card.title)[:64]}"),
             "payload": {
-                "summary": card.title[:1024],
-                "source": str(card.meta.get("service") or "keel-stack"),
+                "summary": plain(card.title)[:1024],
+                "source": plain(str(card.meta.get("service") or "keel-stack")),
                 "severity": pd_sev,
                 "timestamp": _now_iso(),
-                "custom_details": {"message": _truncate(card.message, self.max_chars), "links": card.links, **card.meta},
+                "custom_details": {"message": _truncate(self.text(card.message), self.max_chars), "links": card.links, **card.meta},
             },
         }
 
@@ -454,11 +494,11 @@ class BetterStackChannel(Channel):
         resolved = card.status == "resolved" or card.meta.get("status") == "resolved"
         return {
             "incident": {
-                "id": str(card.meta.get("dedup_key") or card.title[:64]),
+                "id": str(card.meta.get("dedup_key") or plain(card.title)[:64]),
                 "status": "resolved" if resolved else "firing",
                 "severity": card.severity,
-                "title": card.title[:255],
-                "message": _truncate(card.message, self.max_chars),
+                "title": plain(card.title)[:255],
+                "message": _truncate(self.text(card.message), self.max_chars),
                 "links": card.links,
             }
         }
@@ -475,12 +515,33 @@ def register_channel(channel: Channel) -> Channel:
 
 for _ch in (FeishuChannel(), SlackChannel(), TelegramChannel(), DiscordChannel(), PagerDutyChannel(), BetterStackChannel(), Channel()):
     register_channel(_ch)
-# Legacy name kept for `notify.provider: alertmanager` configs (generic JSON webhook).
-CHANNELS.setdefault("alertmanager", CHANNELS["webhook"])
+
+
+def detect_channel(url: str) -> Channel:
+    """The channel a webhook URL belongs to (by each channel's url_pattern); generic webhook otherwise."""
+    for ch in CHANNELS.values():
+        if ch.url_pattern and re.match(ch.url_pattern, str(url or "").strip()):
+            return ch
+    return CHANNELS["webhook"]
 
 
 def get_channel(name: str) -> Channel:
     return CHANNELS.get((name or "").strip().lower()) or CHANNELS["webhook"]
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Outbound requests never follow redirects: a 3xx answer is a failed delivery."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def urlopen(req: urllib.request.Request, timeout: float = 10.0) -> Any:
+    """The one outbound HTTP call of the relay (channels, Alertmanager, dead-man switch): no redirects."""
+    return _OPENER.open(req, timeout=timeout)
 
 
 def _now_iso() -> str:
@@ -583,7 +644,7 @@ def send_reliable(
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                with urlopen(req, timeout=timeout) as resp:
                     status = resp.getcode()
                     body = resp.read().decode("utf-8", errors="replace")
             except urllib.error.HTTPError as exc:
@@ -623,7 +684,7 @@ def send_reliable(
     if not delivered and fallback:
         used_fallback = True
         fb_title = f"[FALLBACK] {title}" if primary else title
-        fb_msg = f"{message}\n\n_Primary channel error: {final_detail}_" if primary else message
+        fb_msg = f"{message}\n\nPrimary channel error: {untrusted(final_detail)}" if primary else message
         ok, attempts, detail = post_one(fallback, fb_title, fb_msg)
         total_attempts += attempts
         if ok:

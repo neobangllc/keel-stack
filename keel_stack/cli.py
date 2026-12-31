@@ -20,7 +20,7 @@ REMOVED: dict[str, str] = {
     "doctor": f"removed in v0.8.0: check components by hand with the checklist in generated/hub/RUNNING.md ({RUN_DOC} §4)",
     "verify": f"removed in v0.8.0: send test alerts with curl POST <alertmanager>/api/v2/alerts (examples per severity in generated/hub/RUNNING.md, {RUN_DOC} §4)",
     "silence": f"removed in v0.8.0: use `amtool silence add|query|expire` or the Alertmanager UI ({RUN_DOC} §4)",
-    "digest": f"removed in v0.8.0: curl -X POST -H 'Authorization: Bearer $ALERT_RELAY_WEBHOOK_TOKEN' <relay>/digest/flush (GET /digest to look) ({RUN_DOC} §4)",
+    "digest": f"removed in v0.8.0: curl -X POST -H 'Authorization: Bearer $ALERT_RELAY_ADMIN_TOKEN' <relay>/digest/flush (GET /digest to look) ({RUN_DOC} §4)",
     "deploy": f"removed in v0.8.0: upload generated/hub rules and alertmanager.yml with mimirtool / cortextool ({RUN_DOC} §6)",
     "plan": "removed in v0.8.0: wire providers by hand with the per-resource checklist in generated/hub/RUNNING.md",
     "apply": "removed in v0.8.0: wire providers by hand with the per-resource checklist in generated/hub/RUNNING.md",
