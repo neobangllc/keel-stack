@@ -213,17 +213,20 @@ assert hit and needle in json.dumps(hit[-1], ensure_ascii=False), (title, needle
 PY
 }
 wait_for /p1 "[P1] [e2e-http-assert] ProbeFailed" 150
-card_has /p1 "[P1] [e2e-http-assert] ProbeFailed" "body assertion failed" && echo "  [PASS] http probe card says the body assertion failed"
+card_has /p1 "[P1] [e2e-http-assert] ProbeFailed" "body assertion failed" || exit 1
+echo "  [PASS] http probe card says the body assertion failed"
 wait_for /p0 "[P0] [e2e-tcp] ProbeFailed" 150
 wait_for /p1 "[P1] [e2e-script] ProbeFailed" 150
-card_has /p1 "[P1] [e2e-script] ProbeFailed" "flaky check says fail (e2e)" && echo "  [PASS] script probe card shows the script's message"
+card_has /p1 "[P1] [e2e-script] ProbeFailed" "flaky check says fail" || exit 1     # "(e2e)" arrives escaped (&#40;e2e&#41;)
+echo "  [PASS] script probe card shows the script's message"
 echo ok > e2e-state/flaky
 wait_for /p1 "[RESOLVED] [e2e-script] ProbeFailed" 180
 if grep -q 'e2e-llm' "$SINK_LOG"; then echo "  [FAIL] llm probe alerted while the mock was healthy"; exit 1; fi
 echo "  [PASS] llm-anthropic probe quiet while the endpoint answers"
 curl -fsS -XPOST "http://127.0.0.1:$TARGET_PORT/control?llm=fail" >/dev/null
 wait_for /p1 "[P1] [e2e-llm] ProbeFailed" 150
-card_has /p1 "[P1] [e2e-llm] ProbeFailed" "HTTP 500" && echo "  [PASS] llm probe card shows the API error"
+card_has /p1 "[P1] [e2e-llm] ProbeFailed" "HTTP 500" || exit 1
+echo "  [PASS] llm probe card shows the API error"
 curl -fsS 'http://127.0.0.1:9090/api/v1/query?query=up%7Bjob%3D%22hub%2Fprober%22%7D' | grep -q '"1"\]' && echo "  [PASS] Prometheus scrapes keel-prober with its token" \
   || { echo "  [FAIL] hub/prober is not up"; exit 1; }
 echo "hub compose e2e: OK"
