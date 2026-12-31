@@ -2,6 +2,51 @@
 
 All notable changes to `keel-stack` are documented in this file.
 
+## [0.10.0] - 2026-12-31
+
+**Breaking: notifications are configured per level only, the relay fails closed, and the health.yml contract is gone.** `keel-stack validate` rejects every removed key and says what to write instead; for the old routes it prints the converted block of your own configuration.
+
+### Migration (do these in order)
+
+1. **Notifications: `hub.routes` / `hub.tiers` / `hub.mentions` → top-level `notify`.** Each level lists its webhooks; the relay detects Feishu, Slack, Discord or Telegram from the URL (anything else is a generic JSON webhook):
+   ```yaml
+   notify:
+     P0: [{ url: "${ALERT_WEBHOOK_P0}", at: [ou_xxx] }, { channel: pagerduty, routing_key: "${PAGERDUTY_ROUTING_KEY}" }]
+     P1: ["${ALERT_WEBHOOK_P1}"]
+     P2: ["${ALERT_WEBHOOK_P2}"]          # daily digest
+   hub:
+     digest: { mode: relay, at: "09:00" } # was tiers.P2.digest
+     repeat: { P0: 30m }                  # was tiers.*.repeat
+   ```
+   - `at` replaces `hub.mentions` + `tiers.*.mention` (ids of that channel). `tiers.P0.escalate` becomes an entry under `notify.P0`, so only P0 alerts reach it. Before, an escalation was appended to a route by name, and a P1 sharing P0's route paged PagerDuty too.
+   - Feishu signing: `{ url: "${VAR}", sign_secret: "${VAR}" }`. Telegram: one URL `https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>`, or `{ channel: telegram, bot_token: "${VAR}", chat_id: "${VAR}" }`. A URL the relay cannot recognize (a proxy) needs `channel:`.
+   - The variables of the examples and templates are renamed `ALERT_WEBHOOK_P0` / `_P1` / `_P2` (were `_P0_PROD` / `_P1_OPS` / `_P2_DIGEST`). Keep your own names if you like.
+   - Relay metrics: `keel_alert_relay_deliveries_total{severity,status}` and `keel_alert_relay_channel_deliveries_total{severity,channel,status}` (the `route` label is gone).
+2. **Tokens: `ALERT_RELAY_WEBHOOK_TOKEN` → two tokens.** The relay refuses to start unless both are set and different:
+   - `ALERT_RELAY_INGEST_TOKEN`: Alertmanager, the Cloudflare Email Worker (`HUB_TOKEN`), heartbeats, mappings without `verify`;
+   - `ALERT_RELAY_ADMIN_TOKEN`: `/metrics`, `/digest`, `/digest/flush`, `/-/reload`, `/demo/metrics`.
+   - Secret files: `secrets_dir/relay_token` → `relay_ingest_token` (Alertmanager), plus a new `relay_admin_token` (Prometheus now scrapes the relay with it). Grafana Cloud placeholder: `__ALERT_RELAY_INGEST_TOKEN__`.
+3. **Signed senders lose the token from their URL.** GitHub, Stripe and Sentry webhooks point at `<public_url>/ingest/<name>` without `?token=`. The relay accepts their events only with a valid signature, and **rejects them (HTTP 503) while the signing secret is empty**: set `GITHUB_WEBHOOK_SECRET`, `STRIPE_WEBHOOK_SECRET`, `SENTRY_CLIENT_SECRET`. `client_secret` (sentry) and `webhook_secret` (stripe) are now required credentials.
+4. **Heartbeats** send `Authorization: Bearer $ALERT_RELAY_INGEST_TOKEN`; `?token=` is refused. Admin endpoints never take `?token=`. A team mapping for a sender that can neither set a header nor sign can opt in with `accept_query_token: true` (validate warns).
+5. **Remove `health_sources`, `services`, `providers`, `credentials` and a pre-hub `notify`** from stack.yml. keel v3 no longer generates `health.yml`; declare each service under `projects:` (tier, probes, heartbeats, aliases, repos).
+6. **Relay image:** `ghcr.io/neobangllc/keel-stack-relay:0.10.0` (public; no `docker login`).
+
+### Security and reliability fixes
+- **Dead-man's switch:** the relay used to POST to `DEADMAN_HEARTBEAT_URL` every 5 minutes from a background thread, so the external switch stayed green even when Prometheus or Alertmanager was down. The thread is gone: the switch is pinged only when the Watchdog alert arrives at `/webhook/watchdog` (Prometheus → Alertmanager → relay), at most once a minute.
+- **Fail closed:** no token → the relay does not start; an unset token rejects what it guards; a mapping with `verify` and an empty secret rejects its events and the startup log names the variable; unauthenticated requests to `/ingest/<name>` that match nothing get 401, not 202.
+- **Card injection:** external text (labels, annotations) is marked by the relay and escaped by each channel's `escape()`: Feishu `<at …>` / Markdown, Slack `<!channel>` / `<!here>` / `<url|text>`, Discord `@everyone` / `@here` / Markdown, Telegram HTML. Buttons and links accept https URLs only. P2 digest cards never mention anyone.
+- **Outbound HTTP never follows redirects** (channels, Alertmanager, dead-man switch): a 3xx is a failed delivery.
+- **Atomic reload:** `/-/reload` builds the new config and swaps one reference (it used to clear the live dict, so a concurrent request could see an empty config). The digest and IMAP workers restart to match the new config.
+- **Time zone:** times on cards (P2 digest) use `hub.timezone`, no longer UTC.
+- **Image:** base image pinned by digest, Actions pinned by full commit SHA, Dependabot keeps both current.
+
+### Removed
+- `health_sources`, the `health.yml` contract (`docs/health-contract.md`, `.keel-stack/health.schema.json`, `keel_stack/health/`), `examples/keel-e2e/`, `examples/startup.stack.yml`, `examples/service-health.stack.yml`, `hub.discover_projects`.
+- Relay: `/webhook/sentry`, `/verify/sentry`, the legacy string routes and `DEFAULT_ROUTES`, `service_routes`, `service_runbooks`, Grafana / Loki / Tempo deep links, `notify` channel alias `alertmanager`, the `labels.route` override.
+
+### Docs
+- `docs/keel-integration.md` rewritten: keel only reviews code; failed CI on main reaches the team through the `github` provider. README no longer calls the repository private.
+
 ## [0.9.0] - 2026-12-24
 
 **GitHub CI failure notifications move into the hub** (keel v3 drops its own CI notifications).

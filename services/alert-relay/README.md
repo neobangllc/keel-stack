@@ -1,25 +1,34 @@
 # keel-stack `alert-relay`
 
-Lightweight Python 3 standard-library alert router and reliable notification relay.
+The notification hub's edge: a Python 3 standard-library HTTP service, published as `ghcr.io/neobangllc/keel-stack-relay:<version>` (public, amd64 and arm64). It reads the `relay/config.json` that `keel-stack build` generates (`ALERT_RELAY_CONFIG`, default `/etc/alert-relay/config.json`).
+
+## Tokens (required)
+
+The relay refuses to start unless both are set, and different:
+
+| Variable | Sent by | Guards |
+|---|---|---|
+| `ALERT_RELAY_INGEST_TOKEN` | Alertmanager, the Cloudflare Email Worker, scheduled jobs | `POST /webhook/alertmanager`, `/webhook/grafana`, `/webhook/watchdog`; `GET\|POST /heartbeat/<name>`; `POST /ingest/*` for mappings without `verify` |
+| `ALERT_RELAY_ADMIN_TOKEN` | Operators, Prometheus | `GET /metrics`, `GET /digest`, `POST /digest/flush`, `POST /-/reload`, `GET\|PUT /demo/metrics/<name>` (demo only) |
+
+Send them as `Authorization: Bearer <token>`. Admin endpoints never accept `?token=`. `GET /healthz` and `/readyz` are public.
+
+`POST /ingest/<name>` authenticates by the matched mapping:
+- a mapping with `verify` (GitHub, Stripe, Sentry) accepts only a valid signature, and no token is needed. If its secret variable is empty, every event is rejected with 503 and the relay logs which variable to set; the startup log lists such mappings too;
+- a mapping without `verify` needs the ingest token in the header. `?token=` works only when the mapping sets `accept_query_token: true`. Use that only for a sender that can neither set a header nor sign: the token ends up in its logs.
 
 ## Endpoints
 
-- `POST /webhook/alertmanager` — Alertmanager v4 webhook receiver
-- `POST /webhook/grafana` — Grafana Unified Alerting webhook receiver
-- `POST /webhook/sentry` — Sentry issue alerts (legacy WebHooks plugin payload), turned into a notify card with a **Sentry Issue** button. `keel-stack setup sentry-feishu` points Sentry here. Level `fatal` → P0, `error` → P1, others → P2.
-- `GET /verify/sentry/<event_id>` — whether a Sentry event reached the relay and was delivered (used by `keel-stack verify`)
-- `GET /healthz` / `GET /readyz` — Liveness & Dead-Man's-Switch probe endpoint (for `keel` `probes.yml`)
-- `GET /metrics` — Prometheus/VictoriaMetrics metrics (`keel_alert_relay_deliveries_total`, `keel_alert_relay_up`)
+- `POST /webhook/alertmanager`, `/webhook/grafana`: alert groups become cards on every webhook of their level (`notify.P0` / `P1`; P2 is buffered for the digest).
+- `POST /webhook/watchdog`: the always-firing Watchdog alert, routed by Alertmanager. Its arrival is the only time the relay pings the external dead-man's switch (`DEADMAN_HEARTBEAT_URL`), at most once a minute. If Prometheus, Alertmanager or the relay stops, the pings stop and the switch alerts.
+- `POST /ingest/<name>`, `/ingest/email`: provider events, mapped by `keel_stack/ingest.py` and posted to Alertmanager `/api/v2/alerts`.
+- `GET|POST /heartbeat/<name>`: a scheduled job's check-in, exported as `keel_heartbeat_last_seen_timestamp_seconds`.
+- `GET /digest`, `POST /digest/flush`: show or send the P2 digest now. Times on cards use `hub.timezone`.
+- `POST /-/reload`: re-reads the config file and swaps it in atomically (a request sees either the old or the new config), then restarts the digest and IMAP workers to match it.
+- `GET /metrics`: delivery, channel, ingest, dead-man and heartbeat metrics.
 
-## Features
+## Delivery
 
-- Tiered routing (`P0` -> `p0_prod`, `P1` -> `p1_ops`, or explicit `route` label)
-- Enriches alert cards with clickable 5-minute time-window deep links to **Grafana**, **Loki**, **Tempo**, and **Runbook**
-- Strict Feishu receipt verification (`code == 0` / `StatusCode == 0`), optional HMAC-SHA256 signing (`FEISHU_SIGN_SECRET`), exponential backoff retries, and `ALERT_WEBHOOK_FALLBACK` failover
-- Optional outbound Dead-Man's-Switch heartbeat pings (`DEADMAN_HEARTBEAT_URL`)
-- Request bodies are capped at `ALERT_RELAY_MAX_BODY_BYTES` (default 1 MiB, returns `413` when exceeded). A malformed `Content-Length`, a non-UTF-8 body or invalid JSON returns `400`.
-- Optional webhook shared secret: when `ALERT_RELAY_WEBHOOK_TOKEN` is set, `POST /webhook/*` and `GET /verify/*` require `Authorization: Bearer <token>` or `?token=<token>` (for senders such as Sentry that cannot set headers), and return `401` otherwise. The access log redacts `token=`. It is off by default. The generated Alertmanager and Grafana contact points do not send this header yet, so only enable it for a relay that external senders reach directly (for example through a Compose override), not for the built-in alerting path.
+Channels, payloads, receipts, retries and fallback live in [`keel_stack/notify.py`](../../keel_stack/notify.py), copied into the image as `keel_notify.py`. A `notify` entry without `channel` is resolved from its URL at send time: Feishu, Slack, Discord, Telegram, otherwise a generic JSON webhook. External text (labels, annotations) is escaped by each channel, so it cannot mention everyone or add links. Buttons accept https URLs only, and outbound requests never follow redirects.
 
-## Shared notifier
-
-Payload building (Feishu / Slack / PagerDuty / generic webhook), receipt validation (Feishu `code==0`, Slack `ok`, PagerDuty `status==success`), retries and fallback are implemented once, in [`keel_stack/notify.py`](../../keel_stack/notify.py). `keel-stack notify-test` and this relay both use that module. `keel-stack sync` renders the image build context into `generated/alert-relay-src/` (`Dockerfile`, `app.py`, and `notify.py` copied as `keel_notify.py`), so build the image from there rather than from this directory.
+Request bodies are capped at `ALERT_RELAY_MAX_BODY_BYTES` (default 1 MiB, `413` beyond). A malformed `Content-Length`, a non-UTF-8 body or invalid JSON returns `400`. The access log redacts `token=`.

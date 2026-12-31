@@ -3,7 +3,7 @@
 Common to every deploy target: Prometheus rules, Alertmanager config, blackbox and
 json_exporter configs, alert-relay config + build context, email Worker, demo samples.
 The target layer (keel_stack/hub/targets/) adds what differs: who scrapes (Prometheus
-or Alloy), who evaluates (bundled Prometheus/Alertmanager or Grafana Cloud), Compose.
+or Alloy) and who evaluates (your own Prometheus/Alertmanager or Grafana Cloud).
 """
 from __future__ import annotations
 
@@ -17,6 +17,9 @@ from .. import ingest
 from .model import SEVERITIES, Hub, Resource
 
 RELAY_PORT = 9095
+# Secret files (under hub.secrets_dir) holding the relay tokens.
+RELAY_INGEST_SECRET = "relay_ingest_token"   # Alertmanager -> alert-relay
+RELAY_ADMIN_SECRET = "relay_admin_token"     # Prometheus scraping alert-relay /metrics (and demo metrics)
 
 
 class _NoAliasDumper(yaml.SafeDumper):
@@ -159,7 +162,7 @@ def render_alertmanager(hub: Hub, relay_url: str, http_config: dict[str, Any]) -
     p2_route: dict[str, Any] = {"matchers": ['severity="P2"'], "receiver": "relay-p2"}
     if p2_relay:
         # The relay buffers P2 and sends one digest a day; refresh the buffer daily.
-        p2_route.update({"group_wait": "30s", "group_interval": "5m", "repeat_interval": str(hub.tiers["P2"].get("repeat") or "24h")})
+        p2_route.update({"group_wait": "30s", "group_interval": "5m", "repeat_interval": hub.repeat["P2"]})
     else:
         # Alertmanager-only digest: one message per day at most (time depends on the first alert).
         p2_route.update({"group_by": ["severity"], "group_wait": "1m" if hub.demo else "10m", "group_interval": "24h", "repeat_interval": "24h"})
@@ -170,11 +173,11 @@ def render_alertmanager(hub: Hub, relay_url: str, http_config: dict[str, Any]) -
             "group_by": ["alertname", "resource", "project"],
             "group_wait": fast or "30s",
             "group_interval": "1m" if hub.demo else "5m",
-            "repeat_interval": str(hub.tiers["P1"].get("repeat") or "4h"),
+            "repeat_interval": hub.repeat["P1"],
             "routes": [
                 {"matchers": ['alertname="Watchdog"'], "receiver": "relay-watchdog", "group_wait": "0s", "group_interval": "1m", "repeat_interval": "1m"},
                 {"matchers": ['severity="P0"'], "receiver": "relay-p0", "group_wait": fast or "10s", "group_interval": "1m",
-                 "repeat_interval": str(hub.tiers["P0"].get("repeat") or "30m")},
+                 "repeat_interval": hub.repeat["P0"]},
                 {"matchers": ['severity="P1"'], "receiver": "relay-p1"},
                 p2_route,
             ],
@@ -219,7 +222,8 @@ def scrape_jobs(hub: Hub) -> tuple[list[ScrapeJob], dict[str, str], dict[str, An
         interval = interval_override or str(pull.get("scrape_interval") or "60s")
         if r.demo:
             jobs.append(ScrapeJob(name=f"hub/{r.name}", targets=[{"address": hub.endpoints["relay"], "labels": labels}],
-                                  metrics_path=f"/demo/metrics/{r.name}", interval=interval))
+                                  metrics_path=f"/demo/metrics/{r.name}", interval=interval, bearer_secret=RELAY_ADMIN_SECRET))
+            secrets[RELAY_ADMIN_SECRET] = hub.admin_token_env
             continue
         kind = str(pull.get("kind"))
         if kind == "prometheus":
@@ -261,7 +265,9 @@ def scrape_jobs(hub: Hub) -> tuple[list[ScrapeJob], dict[str, str], dict[str, An
     if probes:
         jobs.append(ScrapeJob(name="hub/probes", targets=[{"address": u, "labels": {"project": p.name, "tier": p.tier}} for p, u in probes],
                               metrics_path="/probe", params={"module": ["http_2xx"]}, via="probe", interval=interval_override or "60s"))
-    jobs.append(ScrapeJob(name="hub/alert-relay", targets=[{"address": hub.endpoints["relay"], "labels": {}}], interval=interval_override or "30s"))
+    jobs.append(ScrapeJob(name="hub/alert-relay", targets=[{"address": hub.endpoints["relay"], "labels": {}}], interval=interval_override or "30s",
+                          bearer_secret=RELAY_ADMIN_SECRET))
+    secrets[RELAY_ADMIN_SECRET] = hub.admin_token_env
     return jobs, secrets, {"modules": jx_modules}
 
 
@@ -273,21 +279,19 @@ def render_blackbox() -> dict[str, Any]:
 # alert-relay config
 # ---------------------------------------------------------------------------
 def render_relay_config(hub: Hub, alertmanager_url: str) -> dict[str, Any]:
-    severity_routes = {sev: hub.tiers[sev]["route"] for sev in SEVERITIES}
     return {
         "stack_name": hub.name,
         "retries": 3,
         "retry_delay_seconds": 2.0,
-        "observability_links": False,
-        "routes": hub.routes,
-        "severity_routes": severity_routes,
-        "service_routes": {},
+        "timezone": hub.timezone,
+        "notify": hub.notify,
         "digest": {**hub.digest, "mode": "relay" if hub.digest["mode"] == "relay" else "off"},
         "state_file": "/var/lib/alert-relay/state.json",
         "ingest": {"alertmanager_url": alertmanager_url, "mappings": hub.mappings, "lookups": hub.lookups(), "imap": hub.imap},
         "heartbeats": {hb["name"]: {"project": p.name, "max_age": hb["max_age"]} for p in hub.projects for hb in p.heartbeats},
         "demo": hub.demo or any(r.demo for r in hub.resources),
-        "deadman": {"enabled": True, "heartbeat_url": "", "interval_seconds": 300},
+        # DEADMAN_HEARTBEAT_URL (environment) is pinged only when the Watchdog alert arrives.
+        "deadman": {"heartbeat_url": ""},
     }
 
 
@@ -328,7 +332,7 @@ export default {
 def render_email_worker(hub: Hub) -> dict[str, str]:
     toml = (
         "# Generated by `keel-stack build`. Deploy: npx wrangler deploy (then route an address to this Worker in\n"
-        "# Cloudflare Email Routing). Secret: npx wrangler secret put HUB_TOKEN  (= ALERT_RELAY_WEBHOOK_TOKEN)\n"
+        "# Cloudflare Email Routing). Secret: npx wrangler secret put HUB_TOKEN  (= ALERT_RELAY_INGEST_TOKEN)\n"
         f'name = "{hub.name}-email-ingest"\n'
         'main = "worker.js"\n'
         'compatibility_date = "2026-12-01"\n\n'
@@ -366,9 +370,15 @@ def render_running_notes(hub: Hub, common: "Rendered", engine_rows: list[tuple[s
     lines += [f"- {k}: `{v}`" for k, v in sorted(hub.endpoints.items())]
     lines += ["", f"## Secret files (hub.secrets_dir = `{hub.secrets_dir}`)", "",
               "Each file holds the value of an environment variable; mount them read-only into the containers that read them.", "",
-              f"- `{hub.secrets_dir}/relay_token` <- `{hub.relay_token_env}` (Alertmanager -> alert-relay)"]
-    lines += [f"- `{hub.secrets_dir}/{sid}` <- `{env}`" for sid, env in sorted(secrets.items())]
-    lines += ["", "## alert-relay environment", "", "Set every variable listed in `.env.example` on the alert-relay container.", ""]
+              f"- `{hub.secrets_dir}/{RELAY_INGEST_SECRET}` <- `{hub.ingest_token_env}` (Alertmanager -> alert-relay)"]
+    lines += [f"- `{hub.secrets_dir}/{sid}` <- `{env}`" + (" (Prometheus -> alert-relay /metrics)" if sid == RELAY_ADMIN_SECRET else "") for sid, env in sorted(secrets.items())]
+    lines += ["", "## alert-relay environment", "",
+              "Set every variable listed in `.env.example` on the alert-relay container. The relay refuses to start without",
+              f"`{hub.ingest_token_env}` and `{hub.admin_token_env}` (two different random values, e.g. `openssl rand -hex 32`).", ""]
+    signed = sorted({ingest.signature_secret_env(m) for m in hub.mappings if m.get("verify")})
+    if signed:
+        lines += [f"Signature secrets must be non-empty: {', '.join(f'`{v}`' for v in signed)}. An empty secret makes the relay",
+                  "reject every event of that mapping (HTTP 503); validate cannot see values, only that .env.example lists them.", ""]
     lines += manual_steps or []
     lines += _common_manual_steps(hub)
     return "\n".join(lines) + "\n"
@@ -387,12 +397,12 @@ def _common_manual_steps(hub: Hub) -> list[str]:
     relay = "<relay-url>"
     am = "<alertmanager-url>"
     out = ["## Test alerts (one per severity)", "",
-           "Alertmanager routes them to alert-relay, which sends them to the route of that severity. End them by re-posting with endsAt = now.", "", "```bash"]
+           "Alertmanager routes them to alert-relay, which sends them to the webhooks of that level (notify). End them by re-posting with endsAt = now.", "", "```bash"]
     for sev in SEVERITIES:
         out.append(f"curl -XPOST {am}/api/v2/alerts -H 'Content-Type: application/json' -d '[{{\"labels\":{{\"alertname\":\"HubDrill\",\"severity\":\"{sev}\",\"signal\":\"drill\",\"project\":\"drill\"}},"
                    f"\"annotations\":{{\"title\":\"drill {sev}\"}}}}]'")
     out += ["```", "", f"P2 goes to the daily digest ({hub.digest['mode']} mode, {hub.digest['at']} {hub.digest['timezone']}). To send it now:", "", "```bash",
-            f"curl -XPOST -H \"Authorization: Bearer $ALERT_RELAY_WEBHOOK_TOKEN\" {relay}/digest/flush     # GET {relay}/digest shows the buffer",
+            f"curl -XPOST -H \"Authorization: Bearer ${hub.admin_token_env}\" {relay}/digest/flush     # GET {relay}/digest shows the buffer",
             "```", "", "## Silences", "", "```bash",
             f"amtool --alertmanager.url={am} silence add alertname=<name> resource=<resource> --duration=2h --comment='why'",
             f"amtool --alertmanager.url={am} silence query",
@@ -411,7 +421,7 @@ def _common_manual_steps(hub: Hub) -> list[str]:
         if p.probes:
             out += [f"  - [ ] {s}" for s in probe_steps]
         for hb in p.heartbeats:
-            out.append(f"  - [ ] after every successful run: curl -fsS \"{hub.public_url or '<public_url>'}/heartbeat/{hb['name']}?token=$ALERT_RELAY_WEBHOOK_TOKEN\" (max_age {hb['max_age']})")
+            out.append(f"  - [ ] after every successful run: curl -fsS -H \"Authorization: Bearer ${hub.ingest_token_env}\" {hub.public_url or '<public_url>'}/heartbeat/{hb['name']} (max_age {hb['max_age']})")
         if not p.probes and not p.heartbeats:
             out.append("  - [ ] covered only through resources (used_by)")
     out += ["", "## Is everything connected?", "",

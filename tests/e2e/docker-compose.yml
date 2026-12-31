@@ -20,7 +20,7 @@ services:
     volumes:
       - ./generated/hub/prometheus:/etc/prometheus:ro       # prometheus.yml + rules/
       - prometheus-data:/prometheus
-    secrets: []                                            # add provider secrets here (see below and generated/hub/RUNNING.md)
+    secrets: [relay_admin_token]                           # Prometheus scrapes alert-relay /metrics; add provider secrets here
     ports: ["127.0.0.1:9090:9090"]
     mem_limit: 512m
     healthcheck: { test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9090/-/ready"], interval: 30s, timeout: 5s, retries: 3 }
@@ -32,7 +32,7 @@ services:
     volumes:
       - ./generated/hub/alertmanager:/etc/alertmanager:ro
       - alertmanager-data:/alertmanager                    # silences and notification log survive restarts
-    secrets: [relay_token]                                 # Alertmanager authenticates to alert-relay
+    secrets: [relay_ingest_token]                          # Alertmanager authenticates to alert-relay
     ports: ["127.0.0.1:9093:9093"]
     mem_limit: 128m
     healthcheck: { test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9093/-/ready"], interval: 30s, timeout: 5s, retries: 3 }
@@ -57,7 +57,7 @@ services:
 
   alert-relay:
     <<: *guardrails
-    image: ${KEEL_STACK_RELAY_IMAGE:-ghcr.io/brizenchi/keel-stack-relay:0.9.0}
+    image: ${KEEL_STACK_RELAY_IMAGE:-ghcr.io/neobangllc/keel-stack-relay:0.10.0}
     env_file: [.env]                                       # every variable in generated/hub/.env.example
     volumes:
       - ./generated/hub/relay/config.json:/etc/alert-relay/config.json:ro
@@ -72,8 +72,10 @@ services:
       retries: 3
 
 secrets:
-  relay_token:
-    environment: ALERT_RELAY_WEBHOOK_TOKEN
+  relay_ingest_token:
+    environment: ALERT_RELAY_INGEST_TOKEN
+  relay_admin_token:
+    environment: ALERT_RELAY_ADMIN_TOKEN
   # One entry per line of "Secret files" in generated/hub/RUNNING.md, then list it under the
   # service that reads it (Prometheus for supabase_*, json-exporter for upstash_* / resend_*):
   # supabase_main_secret_key:

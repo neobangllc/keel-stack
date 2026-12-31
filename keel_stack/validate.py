@@ -2,11 +2,13 @@
 
 Never connects to anything. Checks:
 - JSON schema and removed keys (stack.yml);
-- health declarations (services[], health_file, health_sources) against the health contract;
-- the hub block: provider modules registered, used_by projects declared, routes and channels
-  complete, tier routes defined, thresholds keyed P0/P1/P2, mapping files well-formed (and
+- notify: P0 / P1 / P2 each list webhooks; named channels carry every setting they need;
+- the hub block: provider modules registered, used_by projects declared, thresholds keyed
+  P0/P1/P2, mapping files well-formed (and
   their own `examples` pass), credentials only as ${VAR} references;
-- .env.example next to stack.yml lists every variable stack.yml references.
+- .env.example next to stack.yml lists every variable stack.yml references (including the two
+  relay tokens and every signature secret a mapping's `verify` needs: alert-relay rejects
+  unsigned events when that secret is empty, which validate cannot see).
 """
 from __future__ import annotations
 
@@ -18,7 +20,8 @@ from typing import Any, TextIO
 
 import yaml
 
-from .config import load_dotenv, resolve_config, validate_against_schema, validate_semantics
+from . import ingest
+from .config import load_dotenv, validate_against_schema
 
 REF_ANYWHERE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}")
 
@@ -52,30 +55,25 @@ def plaintext_credentials(raw: dict[str, Any]) -> list[str]:
             out.append(f"{where}: credentials must be ${{VAR}} references (no plaintext values in stack.yml); put the value in .env")
 
     hub = raw.get("hub") or {}
-    for rname, entries in (hub.get("routes") or {}).items():
-        for i, e in enumerate(entries or []):
-            for k, v in (e or {}).items():
-                if k not in ("channel", "mention") and not k.endswith("_env"):
-                    slot(f"hub.routes.{rname}[{i}].{k}", v)
-    for sev, tier in (hub.get("tiers") or {}).items():
-        for k, v in ((tier or {}).get("escalate") or {}).items():
-            if k not in ("channel", "mention") and not k.endswith("_env"):
-                slot(f"hub.tiers.{sev}.escalate.{k}", v)
+    notify_cfg = raw.get("notify") if isinstance(raw.get("notify"), dict) else {}
+    for sev, entries in notify_cfg.items():
+        for i, e in enumerate(entries if isinstance(entries, list) else []):
+            if isinstance(e, str):
+                slot(f"notify.{sev}[{i}]", e)
+            elif isinstance(e, dict):
+                for k, v in e.items():
+                    if k not in ("channel", "at"):
+                        slot(f"notify.{sev}[{i}].{k}", v)
     for k in ("host", "user", "password"):
         if k in (hub.get("imap") or {}):
             slot(f"hub.imap.{k}", hub["imap"][k])
     for rname, r in (raw.get("resources") or {}).items():
         for k, v in ((r or {}).get("credentials") or {}).items():
             slot(f"resources.{rname}.credentials.{k}", v)
-    for prov, keys in (raw.get("credentials") or {}).items():
-        for k, v in (keys or {}).items():
-            slot(f"credentials.{prov}.{k}", v)
     return out
 
 
 def _check_mapping_examples(path: pathlib.Path, errors: list[str]) -> None:
-    from . import ingest
-
     try:
         m = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError) as exc:
@@ -127,14 +125,6 @@ def validate_file(cfg_path: pathlib.Path) -> dict[str, Any]:
         return report
     base = cfg_path.parent
 
-    # health declarations (services / health_sources)
-    eff = resolve_config(raw)
-    sem_errs, sem_warns = validate_semantics(eff, base)
-    errors.extend(sem_errs)
-    warnings.extend(sem_warns)
-    if raw.get("credentials"):
-        warnings.append("credentials: renamed provider credentials are unused since v0.8.0 (no command connects to providers)")
-
     # hub
     if raw.get("hub"):
         from .hub.model import load_hub
@@ -146,14 +136,16 @@ def validate_file(cfg_path: pathlib.Path) -> dict[str, Any]:
             p = (base / str(rel))
             if p.is_file():
                 _check_mapping_examples(p, errors)
-        # route entries carry every setting their channel needs
+        # named channels carry every setting they need ("auto" entries are detected by the relay)
         from . import notify
 
-        for rname, entries in hub.routes.items():
-            for e in entries:
+        for sev, entries in hub.notify.items():
+            for i, e in enumerate(entries):
+                if e["channel"] not in notify.CHANNELS:
+                    continue
                 fake_env = {v: "set" for k, v in e.items() if k.endswith("_env")}
                 for problem in notify.get_channel(e["channel"]).config_errors(e, fake_env):
-                    errors.append(f"hub.routes.{rname}: {problem}")
+                    errors.append(f"notify.{sev}[{i}]: {problem}")
 
     # .env.example covers every referenced variable
     referenced = _referenced_vars(raw)
@@ -168,6 +160,16 @@ def validate_file(cfg_path: pathlib.Path) -> dict[str, Any]:
             missing = sorted(referenced - listed)
             if missing:
                 errors.append(f".env.example does not list: {', '.join(missing)}")
+            for m in (hub.mappings if raw.get("hub") else []):
+                env = ingest.signature_secret_env(m) if m.get("verify") else ""
+                if env in missing:
+                    errors.append(f"mapping {m.get('provider')}.{m.get('kind')} verifies signatures with {env}: list it in .env.example and set it "
+                                  "in .env (alert-relay rejects every event of this mapping while it is empty)")
+    if raw.get("hub"):
+        for m in hub.mappings:
+            if m.get("accept_query_token") and not m.get("verify"):
+                warnings.append(f"mapping {m.get('provider')}.{m.get('kind')}: accept_query_token lets senders put the ingest token in the URL "
+                                "(it ends up in their logs); use it only for senders that can neither set a header nor sign")
     return report
 
 

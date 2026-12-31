@@ -7,27 +7,28 @@
 version: 1
 name: my-team                           # change me
 
+# Where each level goes: a list of webhooks per level. The channel (Feishu, Slack, Discord,
+# Telegram; anything else is a generic JSON webhook) is detected from the URL. Mention people:
+# { url: "${VAR}", at: [ou_xxx] }. P2 is not sent one by one: it arrives as one digest a day.
+notify:
+  P0: ["${ALERT_WEBHOOK_P0}"]           # handle now; repeated every 30m until resolved
+  P1: ["${ALERT_WEBHOOK_P1}"]           # handle today
+  P2: ["${ALERT_WEBHOOK_P2}"]           # handle this week: daily digest at hub.digest.at
+
 hub:
   target: self-hosted                   # self-hosted (your Prometheus + Alertmanager) | grafana-cloud
   public_url: https://hub.example.com   # alert-relay as seen from the internet (providers call it)
-  timezone: Asia/Shanghai               # P2 digest time zone
+  timezone: Asia/Shanghai               # times on cards and the P2 digest
+  digest: { at: "09:00" }               # P2 digest time (mode: relay | alertmanager)
+  # repeat: { P0: 30m, P1: 4h }         # how often an unresolved alert is repeated (defaults shown)
   # Addresses the generated configs use to reach each component (defaults shown):
   # endpoints: { alertmanager: "alertmanager:9093", relay: "alert-relay:9095", probe: "blackbox:9115", json_exporter: "json-exporter:7979" }
-
-  # Where each severity goes. Channels: feishu | slack | telegram | discord | webhook (+ pagerduty / betterstack for escalation).
-  routes:
-    p0_prod:   [{ channel: feishu, webhook: "${ALERT_WEBHOOK_P0_PROD}" }]
-    p1_ops:    [{ channel: feishu, webhook: "${ALERT_WEBHOOK_P1_OPS}" }]
-    p2_digest: [{ channel: feishu, webhook: "${ALERT_WEBHOOK_P2_DIGEST}" }]
-  tiers:
-    P0: { route: p0_prod, repeat: 30m }                       # handle now; repeat until resolved
-    P1: { route: p1_ops }                                     # handle today
-    P2: { route: p2_digest, digest: { mode: relay, at: "09:00" } }   # handle this week: one digest a day
 
 # Shared services, declared once (provider modules: supabase, upstash, resend, json, sentry, stripe, betterstack, github).
 resources:
   sentry-main:
-    provider: sentry                    # Sentry issue webhooks -> /ingest/sentry
+    provider: sentry                    # Sentry issue webhooks -> /ingest/sentry (signed with the client secret)
+    credentials: { client_secret: "${SENTRY_CLIENT_SECRET}" }
     used_by: [my-app]
   github-main:
     provider: github                    # GitHub workflow_run webhooks -> /ingest/github: failed CI on the default branch

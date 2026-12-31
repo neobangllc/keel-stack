@@ -4,20 +4,15 @@
 # you PUT into alert-relay; fake Sentry events are sent with curl.
 version: 1
 name: demo
+notify:
+  P0: [{ url: "${ALERT_WEBHOOK_P0}", at: [all] }]   # <at id=all> = @所有人; use a user's open_id (ou_...) in real setups
+  P1: ["${ALERT_WEBHOOK_P1}"]
+  P2: ["${ALERT_WEBHOOK_P2}"]
 hub:
   demo: true                       # short `for:` durations and 15s scrapes so cards appear within a minute
   target: self-hosted
   timezone: Asia/Shanghai
-  routes:
-    p0_prod:   [{ channel: feishu, webhook: "${ALERT_WEBHOOK_P0_PROD}" }]
-    p1_ops:    [{ channel: feishu, webhook: "${ALERT_WEBHOOK_P1_OPS}" }]
-    p2_digest: [{ channel: feishu, webhook: "${ALERT_WEBHOOK_P2_DIGEST}" }]
-  tiers:
-    P0: { route: p0_prod, mention: [oncall] }
-    P1: { route: p1_ops }
-    P2: { route: p2_digest, digest: { mode: relay, at: "09:00" } }
-  mentions:
-    oncall: { feishu: all }        # <at id=all> = @所有人; use a user's open_id (ou_...) in real setups
+  digest: { at: "09:00" }
   email_ingest: [http]
 resources:
   supabase-demo:
@@ -27,7 +22,8 @@ resources:
     push: [email]
     used_by: [demo-app]
   sentry-demo:
-    provider: sentry
+    provider: sentry               # signed issue events sent with curl (quickstart §2)
+    credentials: { client_secret: "${SENTRY_CLIENT_SECRET}" }
     used_by: [demo-app]
   github-demo:
     provider: github               # signed workflow_run events sent with curl (quickstart §2)

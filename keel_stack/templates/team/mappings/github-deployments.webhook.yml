@@ -1,8 +1,8 @@
 # Optional: failed GitHub deployments (deployment_status webhook) -> alert; the next successful
 # deployment to the same environment resolves it. Served at /ingest/github-deployments.
 # Turn it on: add mappings/github-deployments.webhook.yml to hub.mappings, then in GitHub add a
-# webhook with Payload URL <public_url>/ingest/github-deployments?token=<ALERT_RELAY_WEBHOOK_TOKEN>,
-# Content type application/json, the same secret, and only the "Deployment statuses" event.
+# webhook with Payload URL <public_url>/ingest/github-deployments (no token: the signature
+# authenticates it), Content type application/json, the same secret, and only the "Deployment statuses" event.
 # Failed release *workflows* need nothing extra: they are workflow_run events (/ingest/github).
 provider: github-deployments
 kind: webhook

@@ -19,15 +19,20 @@ cp "$ROOT/examples/notification-hub/demo/stack.yml" "$WORK/stack.yml"
 cp "$ROOT/tests/e2e/docker-compose.yml" "$WORK/docker-compose.yml"
 cp "$ROOT/examples/notification-hub/demo/.env.example" "$WORK/.env.example"
 sed -i "s#\.\./\.\./\.\./\.keel-stack#$ROOT/.keel-stack#" "$WORK/stack.yml"
-TOKEN="$(python3 -c 'import secrets;print(secrets.token_hex(16))')"
-GH_SECRET="$(python3 -c 'import secrets;print(secrets.token_hex(16))')"
+rand() { python3 -c 'import secrets;print(secrets.token_hex(16))'; }
+TOKEN="$(rand)"; ADMIN="$(rand)"; GH_SECRET="$(rand)"; SENTRY_SECRET="$(rand)"
+# The sink answers like Feishu, but its URL is not a Feishu URL: name the channel for the test webhooks.
+sed -i 's#P0: \[{ url: "${ALERT_WEBHOOK_P0}", at: \[all\] }\]#P0: [{ url: "${ALERT_WEBHOOK_P0}", channel: feishu, at: [all] }]#; s#P1: \["${ALERT_WEBHOOK_P1}"\]#P1: [{ url: "${ALERT_WEBHOOK_P1}", channel: feishu }]#; s#P2: \["${ALERT_WEBHOOK_P2}"\]#P2: [{ url: "${ALERT_WEBHOOK_P2}", channel: feishu }]#' "$WORK/stack.yml"
+grep -q 'channel: feishu, at: \[all\]' "$WORK/stack.yml"
 cat > "$WORK/.env" <<ENV
-ALERT_RELAY_WEBHOOK_TOKEN=$TOKEN
-ALERT_WEBHOOK_P0_PROD=http://host.docker.internal:$PORT/p0
-ALERT_WEBHOOK_P1_OPS=http://host.docker.internal:$PORT/p1
-ALERT_WEBHOOK_P2_DIGEST=http://host.docker.internal:$PORT/p2
+ALERT_RELAY_INGEST_TOKEN=$TOKEN
+ALERT_RELAY_ADMIN_TOKEN=$ADMIN
+ALERT_WEBHOOK_P0=http://host.docker.internal:$PORT/p0
+ALERT_WEBHOOK_P1=http://host.docker.internal:$PORT/p1
+ALERT_WEBHOOK_P2=http://host.docker.internal:$PORT/p2
 KEEL_STACK_RELAY_IMAGE=$IMAGE
 GITHUB_WEBHOOK_SECRET=$GH_SECRET
+SENTRY_CLIENT_SECRET=$SENTRY_SECRET
 ENV
 python3 "$ROOT/tests/hub_sink.py" "$PORT" "$SINK_LOG" & SINK_PID=$!
 cd "$WORK"
@@ -36,6 +41,7 @@ docker compose --env-file .env config --quiet
 docker compose --env-file .env up -d
 for i in $(seq 1 60); do curl -fsS http://127.0.0.1:9095/healthz >/dev/null 2>&1 && curl -fsS http://127.0.0.1:9093/-/ready >/dev/null 2>&1 && curl -fsS http://127.0.0.1:9090/-/ready >/dev/null 2>&1 && break; sleep 2; done
 A="Authorization: Bearer $TOKEN"
+M="Authorization: Bearer $ADMIN"
 check_loaded() {   # the "Is everything connected?" checks of RUNNING.md, by hand with curl
   curl -fsS http://127.0.0.1:9090/api/v1/rules | python3 -c "import json,sys; g=[x['name'] for x in json.load(sys.stdin)['data']['groups']]; assert any(n.startswith('hub-') for n in g), g"
   curl -fsS http://127.0.0.1:9093/api/v2/status | python3 -c "import json,sys; c=json.load(sys.stdin)['config']['original']; assert 'relay-p0' in c and 'relay-watchdog' in c"
@@ -49,14 +55,35 @@ sed -i 's/project_ref: abcdefghijklmnopqrst/project_ref: abcdefghijklmnopqrst\n 
 "$KS" build
 curl -fsS -XPOST http://127.0.0.1:9090/-/reload
 curl -fsS -XPOST http://127.0.0.1:9093/-/reload
-curl -fsS -XPOST -H "$A" http://127.0.0.1:9095/-/reload >/dev/null
+curl -fsS -XPOST -H "$M" http://127.0.0.1:9095/-/reload >/dev/null
 sleep 3
 check_loaded
 grep -q '>= 0.81' generated/hub/prometheus/rules/hub.rules.yml
 curl -fsS http://127.0.0.1:9090/api/v1/rules | grep -q '0.81' && echo "  [PASS] reloaded Prometheus runs the new threshold"
-curl -fsS -X PUT -H "$A" --data-binary @generated/hub/demo/supabase-demo.P0.prom http://127.0.0.1:9095/demo/metrics/supabase-demo
-curl -fsS -H "$A" -H "Sentry-Hook-Resource: issue" -H "Content-Type: application/json" \
-  -d '{"action":"created","data":{"issue":{"id":"101","title":"ZeroDivisionError","level":"error","project":{"slug":"demo-backend"}}}}' http://127.0.0.1:9095/ingest/sentry
+# fail closed: no token anywhere -> 401; the admin token is not an ingest token
+for path in /-/reload /digest/flush /webhook/alertmanager; do
+  code=$(curl -s -o /dev/null -w '%{http_code}' -XPOST -d '{}' "http://127.0.0.1:9095$path")
+  [ "$code" = 401 ] || { echo "  [FAIL] unauthenticated POST $path -> $code"; exit 1; }
+done
+code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9095/metrics); [ "$code" = 401 ] || { echo "  [FAIL] /metrics without token -> $code"; exit 1; }
+code=$(curl -s -o /dev/null -w '%{http_code}' -XPOST -H "$M" -d '{}' http://127.0.0.1:9095/webhook/alertmanager); [ "$code" = 401 ] || { echo "  [FAIL] admin token on ingest -> $code"; exit 1; }
+echo "  [PASS] every protected endpoint rejects missing / wrong tokens"
+# Prometheus scrapes the relay with the admin token file
+for i in $(seq 1 30); do
+  curl -fsS 'http://127.0.0.1:9090/api/v1/query?query=up%7Bjob%3D%22hub%2Falert-relay%22%7D' | grep -q '"1"\]' && break; sleep 2
+done
+curl -fsS 'http://127.0.0.1:9090/api/v1/query?query=up%7Bjob%3D%22hub%2Falert-relay%22%7D' | grep -q '"1"\]' && echo "  [PASS] Prometheus scrapes alert-relay /metrics with the admin token" \
+  || { echo "  [FAIL] hub/alert-relay is not up in Prometheus"; exit 1; }
+curl -fsS -X PUT -H "$M" --data-binary @generated/hub/demo/supabase-demo.P0.prom http://127.0.0.1:9095/demo/metrics/supabase-demo
+sentry_post() {  # sentry_post <body> -> HTTP status; signed with the client secret like Sentry does (Sentry-Hook-Signature)
+  local sig
+  sig=$(printf '%s' "$1" | SECRET="$SENTRY_SECRET" python3 -c 'import hashlib,hmac,os,sys; print(hmac.new(os.environ["SECRET"].encode(), sys.stdin.buffer.read(), hashlib.sha256).hexdigest())')
+  curl -sS -o /dev/null -w '%{http_code}' -H "Sentry-Hook-Resource: issue" -H "Sentry-Hook-Signature: $sig" -H "Content-Type: application/json" --data-binary "$1" http://127.0.0.1:9095/ingest/sentry
+}
+code=$(curl -s -o /dev/null -w '%{http_code}' -H "$A" -H "Sentry-Hook-Resource: issue" -H "Content-Type: application/json" -d '{"action":"created"}' http://127.0.0.1:9095/ingest/sentry)
+[ "$code" = 401 ] && echo "  [PASS] unsigned Sentry event rejected even with the ingest token" || { echo "  [FAIL] unsigned Sentry -> $code"; exit 1; }
+code=$(sentry_post '{"action":"created","data":{"issue":{"id":"101","title":"ZeroDivisionError <at id=all></at>","level":"error","project":{"slug":"demo-backend"}}}}')
+[ "$code" = 200 ] || { echo "  [FAIL] signed Sentry event -> $code"; exit 1; }
 
 wait_for() {  # wait_for <path> <title-substring> <timeout-seconds>
   local deadline=$(( $(date +%s) + $3 ))
@@ -77,6 +104,13 @@ PY
   echo "  [FAIL] no card '$2' on $1 within $3s"; docker compose --env-file .env logs alert-relay | tail -n 40; return 1
 }
 wait_for /p1 "[P1] [demo-app] SentryIssue" 90
+python3 - "$SINK_LOG" <<'PY'
+import json, sys
+cards = [json.loads(l)["body"]["card"] for l in open(sys.argv[1], encoding="utf-8") if json.loads(l)["path"] == "/p1"]
+text = json.dumps(cards, ensure_ascii=False)
+assert "ZeroDivisionError" in text and "<at id=all>" not in text, text[:800]
+PY
+echo "  [PASS] injected <at id=all> in a Sentry title is escaped on the card"
 # GitHub workflow_run webhook, signed like GitHub does (X-Hub-Signature-256): failure on main -> P1, success -> resolved
 gh_post() {  # gh_post <conclusion> <event> [signature override] -> HTTP status
   local body sig
@@ -84,7 +118,7 @@ gh_post() {  # gh_post <conclusion> <event> [signature override] -> HTTP status
   sig=$(printf '%s' "$body" | GH_SECRET="$GH_SECRET" python3 -c 'import hashlib,hmac,os,sys; print(hmac.new(os.environ["GH_SECRET"].encode(), sys.stdin.buffer.read(), hashlib.sha256).hexdigest())')
   sig="${3:-$sig}"
   curl -sS -o /dev/null -w '%{http_code}' -H "X-GitHub-Event: workflow_run" -H "X-Hub-Signature-256: sha256=$sig" -H "Content-Type: application/json" \
-    --data-binary "$body" "http://127.0.0.1:9095/ingest/github?token=$TOKEN"
+    --data-binary "$body" "http://127.0.0.1:9095/ingest/github"
 }
 code=$(gh_post failure push 0000)
 [ "$code" = 401 ] && echo "  [PASS] /ingest/github rejects a bad signature" || { echo "  [FAIL] bad GitHub signature -> $code"; exit 1; }
@@ -96,15 +130,15 @@ wait_for /p1 "[P1] [demo-app] CIWorkflowFailed" 90
 gh_post success push >/dev/null
 wait_for /p1 "[RESOLVED] [demo-app] CIWorkflowFailed" 120
 wait_for /p0 "[P0] [supabase-demo] SupabaseDiskUsageHigh" 150
-curl -fsS -X PUT -H "$A" --data-binary @generated/hub/demo/supabase-demo.normal.prom http://127.0.0.1:9095/demo/metrics/supabase-demo
+curl -fsS -X PUT -H "$M" --data-binary @generated/hub/demo/supabase-demo.normal.prom http://127.0.0.1:9095/demo/metrics/supabase-demo
 wait_for /p0 "[RESOLVED] [supabase-demo] SupabaseDiskUsageHigh" 150
-curl -fsS -H "$A" -H "Sentry-Hook-Resource: issue" -H "Content-Type: application/json" \
-  -d '{"action":"created","data":{"issue":{"id":"102","title":"Deprecated API","level":"warning","project":{"slug":"demo-backend"}}}}' http://127.0.0.1:9095/ingest/sentry
+code=$(sentry_post '{"action":"created","data":{"issue":{"id":"102","title":"Deprecated API","level":"warning","project":{"slug":"demo-backend"}}}}')
+[ "$code" = 200 ] || { echo "  [FAIL] signed Sentry warning -> $code"; exit 1; }
 # P2 reaches the relay after the P2 route's group_wait (30s); wait until it is buffered, then flush.
 for i in $(seq 1 30); do
-  curl -fsS -H "$A" http://127.0.0.1:9095/digest | grep -q '"issue_id": "102"' && break; sleep 3
+  curl -fsS -H "$M" http://127.0.0.1:9095/digest | grep -q '"issue_id": "102"' && break; sleep 3
 done
-curl -fsS -XPOST -H "$A" http://127.0.0.1:9095/digest/flush >/dev/null
+curl -fsS -XPOST -H "$M" http://127.0.0.1:9095/digest/flush >/dev/null
 wait_for /p2 "[P2 汇总]" 30
 # test alerts per severity, exactly as RUNNING.md prints them
 for sev in P0 P1; do
@@ -113,4 +147,10 @@ for sev in P0 P1; do
 done
 wait_for /p0 "[P0] [drill] HubDrill" 60
 wait_for /p1 "[P1] [drill] HubDrill" 60
+# heartbeat: Authorization header only
+code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:9095/heartbeat/demo-nightly-job?token=$TOKEN"); [ "$code" = 401 ] || { echo "  [FAIL] heartbeat ?token= -> $code"; exit 1; }
+curl -fsS -H "$A" http://127.0.0.1:9095/heartbeat/demo-nightly-job >/dev/null && echo "  [PASS] heartbeat with the Authorization header"
+# dead-man's switch: pinged by the relay only when Alertmanager delivers the Watchdog
+curl -fsS -H "$M" http://127.0.0.1:9095/metrics | grep -q '^keel_hub_watchdog_last_seen_timestamp_seconds' && echo "  [PASS] Watchdog reached the relay through Prometheus -> Alertmanager" \
+  || { echo "  [FAIL] no Watchdog at the relay"; exit 1; }
 echo "hub compose e2e: OK"

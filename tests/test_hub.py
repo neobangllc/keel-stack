@@ -125,8 +125,10 @@ def section_build() -> None:
         check(f"{label}: no credential value in any rendered file", not leaked, str(leaked))
     hub, files = build_files(raw_of(TEAM), TEAM.parent)
     relay = json.loads(files["relay/config.json"])
-    check("team: P0 fans out to feishu + telegram with mentions", [e["channel"] for e in relay["routes"]["p0_prod"]] == ["feishu", "telegram"]
-          and relay["routes"]["p0_prod"][0].get("mention") == ["ou_0123456789abcdef"])
+    check("team: notify.P0 lists two webhooks (channel detected by the relay), the first with a mention and a signing secret",
+          relay["notify"]["P0"] == [{"channel": "auto", "webhook_env": "ALERT_WEBHOOK_P0", "sign_secret_env": "FEISHU_SIGN_SECRET_P0", "mention": ["ou_0123456789abcdef"]},
+                                    {"channel": "auto", "webhook_env": "TELEGRAM_WEBHOOK_P0"}], json.dumps(relay["notify"]))
+    check("team: relay config has no route names any more", "routes" not in relay and "severity_routes" not in relay)
     check("team: team mapping file loaded (/ingest/acme-billing)", any(m.get("name") == "acme-billing" for m in relay["ingest"]["mappings"]))
     check("team: lookups resources.by_id and projects.by_alias", relay["ingest"]["lookups"]["resources.by_id"]["abcdefghijklmnopqrst"] == "supabase-main"
           and relay["ingest"]["lookups"]["projects.by_alias"]["nichepop-backend"] == "nichepop")
@@ -171,7 +173,8 @@ def section_build() -> None:
     raw["hub"]["secrets_dir"] = "/etc/hub-secrets"
     _, f2 = build_files(raw, DEMO.parent)
     check("hub.endpoints / secrets_dir flow into the generated configs", "am.internal:9093" in f2["prometheus/prometheus.yml"] and "relay.internal:9095" in f2["alertmanager/alertmanager.yml"]
-          and "/etc/hub-secrets/relay_token" in f2["alertmanager/alertmanager.yml"] and json.loads(f2["relay/config.json"])["ingest"]["alertmanager_url"] == "http://am.internal:9093")
+          and "/etc/hub-secrets/relay_ingest_token" in f2["alertmanager/alertmanager.yml"]
+          and "/etc/hub-secrets/relay_admin_token" in f2["prometheus/prometheus.yml"] and json.loads(f2["relay/config.json"])["ingest"]["alertmanager_url"] == "http://am.internal:9093")
 
     # test-only Compose (tests/e2e, used by the hub-e2e CI job): guardrails, pinned images, works with the build output
     from keel_stack.hub.images import IMAGES
@@ -189,22 +192,10 @@ def section_build() -> None:
         m = re.search(rf'{var}="([^"]+)"', tools)
         check(f"images.py {key} matches tests/install_upstream_tools.sh", bool(m) and IMAGES[key].endswith(":v" + m.group(1)))
     if shutil.which("docker"):
-        (pathlib.Path(td) / ".env").write_text("ALERT_RELAY_WEBHOOK_TOKEN=t\n")
+        (pathlib.Path(td) / ".env").write_text("ALERT_RELAY_INGEST_TOKEN=t\nALERT_RELAY_ADMIN_TOKEN=a\n")
         shutil.copy(ref, pathlib.Path(td) / "docker-compose.yml")
         proc = subprocess.run(["docker", "compose", "--env-file", ".env", "--profile", "json", "config", "--quiet"], capture_output=True, text=True, cwd=td)
         check("e2e compose passes `docker compose config` next to a built stack", proc.returncode == 0, proc.stderr[:400])
-
-
-def section_keel_e2e() -> None:
-    print("\n[1b] examples/keel-e2e: projects discovered from keel-generated health.yml")
-    path = REPO_ROOT / "examples" / "keel-e2e" / "ops" / "stack.yml"
-    hub, files = build_files(raw_of(path), path.parent)
-    by = {p.name: p for p in hub.projects}
-    check("orders-api and invoice-worker discovered through health_sources", set(by) == {"orders-api", "invoice-worker"} and all(p.source == "health.yml" for p in by.values()), str(by))
-    check("orders-api: critical, probe and heartbeat from health.yml", by["orders-api"].tier == "critical" and by["orders-api"].probes and by["orders-api"].heartbeats)
-    check("a Sentry project shared by both services names neither (warning)", not by["orders-api"].aliases and any("shared by several services" in w for w in hub.warnings))
-    relay = json.loads(files["relay/config.json"])
-    check("heartbeats of both services in the relay config", set(relay["heartbeats"]) == {"orders-outbox-flush", "invoice-worker-loop"})
 
 
 def section_validation() -> None:
@@ -221,10 +212,11 @@ def section_validation() -> None:
         mut(raw)
         return load_hub(raw, DEMO.parent).warnings
 
-    check("unknown channel", any("unknown channel" in e for e in errs(lambda r: r["hub"]["routes"]["p1_ops"][0].update(channel="carrier-pigeon"))))
-    check("literal secret in a route is rejected", any("${VAR}" in e for e in errs(lambda r: r["hub"]["routes"]["p1_ops"][0].update(webhook="https://open.feishu.cn/x"))))
-    check("tier route must exist", any("not defined" in e for e in errs(lambda r: r["hub"]["tiers"]["P1"].update(route="nope"))))
-    check("unknown mention", any("mention" in e for e in errs(lambda r: r["hub"]["tiers"]["P0"].update(mention=["ghost"]))))
+    check("unknown channel", any("unknown channel" in e for e in errs(lambda r: r["notify"].update(P1=[{"url": "${A}", "channel": "carrier-pigeon"}]))))
+    check("literal webhook is rejected", any("${VAR}" in e for e in errs(lambda r: r["notify"].update(P1=["https://open.feishu.cn/x"]))))
+    check("every level needs a webhook", any("notify.P2" in e for e in errs(lambda r: r["notify"].pop("P2"))))
+    check("unknown level", any("unknown level" in e for e in errs(lambda r: r["notify"].update(P3=["${A}"]))))
+    check("an entry without url needs a named channel", any("needs url" in e for e in errs(lambda r: r["notify"].update(P1=[{"at": ["x"]}]))))
     check("unknown provider", any("no provider module" in e for e in errs(lambda r: r["resources"].update(x={"provider": "made-up"}))))
     check("native resource needs no module", not errs(lambda r: r["resources"].update(x={"provider": "made-up", "delivery": "native"})))
     check("unknown signal override", any("unknown signal" in e for e in errs(lambda r: r["resources"]["supabase-demo"].update(pull={"cpu": {"P1": 1}}))))
@@ -252,7 +244,59 @@ def section_validation() -> None:
     _, f3 = build_files(raw_of(DEMO), DEMO.parent)
     run = f3["RUNNING.md"]
     check("RUNNING.md: GitHub webhook steps (URL, application/json, secret, Workflow runs only)",
-          "/ingest/github?token=" in run and "application/json" in run and "X-Hub-Signature-256" in run and '"Workflow runs"' in run and "`GITHUB_WEBHOOK_SECRET`" in run, run[-1500:])
+          "/ingest/github (no token" in run and "?token=" not in run and "application/json" in run and "X-Hub-Signature-256" in run and '"Workflow runs"' in run and "`GITHUB_WEBHOOK_SECRET`" in run, run[-1500:])
+
+
+def section_security() -> None:
+    print("\n[2b] v0.10.0 security: tokens, signature secrets, escalation per severity, scrape auth, time zone")
+    hub, files = build_files(raw_of(TEAM), TEAM.parent)
+    env = files[".env.example"]
+    check("both relay tokens are in .env.example; the old shared token is gone",
+          "ALERT_RELAY_INGEST_TOKEN=" in env and "ALERT_RELAY_ADMIN_TOKEN=" in env and "ALERT_RELAY_WEBHOOK_TOKEN" not in "".join(files.values()))
+    prom = yaml.safe_load(files["prometheus/prometheus.yml"])
+    relay_job = next(j for j in prom["scrape_configs"] if j["job_name"] == "hub/alert-relay")
+    check("Prometheus scrapes alert-relay /metrics with the admin token file", relay_job.get("authorization", {}).get("credentials_file") == "/run/secrets/relay_admin_token", str(relay_job))
+    am = yaml.safe_load(files["alertmanager/alertmanager.yml"])
+    creds = {json.dumps(r["webhook_configs"][0]["http_config"]) for r in am["receivers"]}
+    check("Alertmanager calls the relay with the ingest token file", creds == {json.dumps({"authorization": {"type": "Bearer", "credentials_file": "/run/secrets/relay_ingest_token"}})}, str(creds))
+    run = files["RUNNING.md"]
+    check("RUNNING.md: heartbeats use the Authorization header, admin calls the admin token",
+          "/heartbeat/" in run and "Authorization: Bearer $ALERT_RELAY_INGEST_TOKEN" in run and "Bearer $ALERT_RELAY_ADMIN_TOKEN" in run and "?token=" not in run, run[-2000:])
+    check("RUNNING.md: signature secrets must be non-empty", "Signature secrets must be non-empty" in run and "`SENTRY_CLIENT_SECRET`" in run)
+    relay = json.loads(files["relay/config.json"])
+    check("relay config carries hub.timezone (times on cards)", relay.get("timezone") == "Asia/Shanghai", str(relay.get("timezone")))
+    check("relay config has no dead-man interval (pinged only on Watchdog)", relay["deadman"] == {"heartbeat_url": ""}, str(relay["deadman"]))
+    # paging: listed under P0 only, so only P0 alerts reach it (no shared routes any more)
+    raw = raw_of(TEAM)
+    raw["notify"]["P0"].append({"channel": "pagerduty", "routing_key": "${PAGERDUTY_ROUTING_KEY}"})
+    raw["notify"]["P1"] = list(raw["notify"]["P0"][:1]) + raw["notify"]["P1"]   # P1 shares P0's Feishu webhook
+    hub2 = load_hub(raw, TEAM.parent)
+    import app as relay_app
+
+    cfg = {"notify": hub2.notify}
+    check("relay: a P1 sharing P0's webhook never reaches P0's paging channel",
+          "pagerduty" not in [c["channel"] for c in relay_app.level_channels(cfg, "P1")]
+          and "pagerduty" in [c["channel"] for c in relay_app.level_channels(cfg, "P0")], json.dumps(hub2.notify))
+    # a mapping that verifies signatures needs its secret listed (validate) and set (relay)
+    td = pathlib.Path(tempfile.mkdtemp())
+    shutil.copy(TEAM, td / "stack.yml")
+    shutil.copytree(TEAM.parent / "mappings", td / "mappings")
+    (td / ".env.example").write_text("".join(l + "\n" for l in (TEAM.parent / ".env.example").read_text().splitlines() if not l.startswith("STRIPE_WEBHOOK_SECRET")))
+    from keel_stack.validate import validate_file
+
+    rep = validate_file(td / "stack.yml")
+    check("validate: a signature secret missing from .env.example is an error that says why",
+          any("stripe.webhook verifies signatures with STRIPE_WEBHOOK_SECRET" in e and "rejects every event" in e for e in rep["errors"]), str(rep["errors"]))
+    (td / "mappings" / "q.webhook.yml").write_text(yaml.safe_dump({"provider": "legacy-cron", "kind": "webhook", "name": "legacy-cron", "accept_query_token": True,
+                                                                   "alert": {"alertname": "CronFailed", "severity": "P1"}}))
+    raw = yaml.safe_load((td / "stack.yml").read_text())
+    raw["hub"]["mappings"] = raw["hub"]["mappings"] + ["mappings/q.webhook.yml"]
+    (td / "stack.yml").write_text(yaml.safe_dump(raw))
+    shutil.copy(TEAM.parent / ".env.example", td / ".env.example")
+    rep = validate_file(td / "stack.yml")
+    check("validate: accept_query_token is allowed but warned about", not rep["errors"] and any("accept_query_token" in w for w in rep["warnings"]), json.dumps(rep))
+    bad = {"provider": "x", "kind": "webhook", "name": "x", "accept_query_token": True, "verify": {"hmac_sha256": {"header": "X-Sig", "secret_env": "S"}}, "alert": {"severity": "P1"}}
+    check("mapping: accept_query_token together with verify is rejected", any("accept_query_token is only" in e for e in ingest.validate_mapping(bad)))
 
 
 def section_metric_sources() -> None:
@@ -442,8 +486,8 @@ def section_no_vendor_branches() -> None:
 def main() -> int:
     section_no_vendor_branches()
     section_build()
-    section_keel_e2e()
     section_validation()
+    section_security()
     section_metric_sources()
     section_event_sources()
     section_email_sources()

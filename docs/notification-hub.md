@@ -6,7 +6,8 @@
 > - 怎么用：[上手指南（notification-hub-quickstart.md）](notification-hub-quickstart.md)。其中有 10 分钟本地演示、真实服务接入、常用操作、排障，以及 `stack.yml` 字段参考。
 > - 示例：[`examples/notification-hub/`](../examples/notification-hub/README.md)。
 > - 本文讲设计、已定的决定（[§17](#17-决定可覆盖)，都可以覆盖）和接口约定（[§18](#18-接口一览)）。
-> - **v0.8.0 起 CLI 只有 `init`、`validate`、`build` 三个命令**，不连接任何服务商或组件。重载、测试告警、静默、上传、接线都由人操作，`generated/hub/RUNNING.md` 给出现成的命令和清单。`health.yml` 保持兼容，见 [§13](#13-v040-现有功能的新角色)。
+> - **v0.8.0 起 CLI 只有 `init`、`validate`、`build` 三个命令**，不连接任何服务商或组件。重载、测试告警、静默、上传、接线都由人操作，`generated/hub/RUNNING.md` 给出现成的命令和清单。
+> - **v0.10.0：** 通知只按级别配 webhook（顶层 `notify: {P0, P1, P2}`，渠道按 URL 识别）；relay 全链路 fail-closed（两个 token、空签名密钥拒收、卡片转义、不跟随重定向）；`health.yml` 契约和 `health_sources` 删除（keel v3 已不再生成 health.yml）。
 
 ## 目录
 
@@ -50,7 +51,7 @@ keel-stack 自己只做两件事：
 |---|---|
 | 管 | 团队的多个项目和共用资源要通知什么、按什么级别、通知到哪个群；生成采集、规则、路由、接入、转发的配置；演练每一级告警是否真的能送到 |
 | 不管 | 帮你建服务商资源、镜像服务商状态、密钥中心、值班排班和电话、自建数据库、复杂看板（详见 [§15](#15-不做什么)） |
-| 与 keel 的分工 | keel 管仓库侧（`keel.yml`、CI、发版、生成 `health.yml`）。keel-stack 读 `health.yml` 里的探测地址和心跳，转成中枢的采集项（[§13](#13-v040-现有功能的新角色)） |
+| 与 keel 的分工 | keel（v3）只做代码审查（`keel.yml`、CI 门禁、发版打标签），不发通知。主分支 CI 失败由 keel-stack 的 `github` provider 接收（[与 keel 对接](keel-integration.md)） |
 
 **团队级。** 一份 `stack.yml` 管一个团队的多个项目。多个项目共用的资源（比如 10 个项目共用一个 Supabase）只在 `resources` 里写一次，项目按名字引用，告警按资源发一次，不会按项目重复发 10 次。
 
@@ -103,7 +104,7 @@ flowchart LR
 | ② 事件接入 | 薄接入层：验签 → 按映射文件取字段 → 定级别 → `POST /api/v2/alerts` | 要写（很薄，见 [§6](#6-事件类接入层与映射文件)） |
 | ③ 出口 | Alertmanager → 现有 alert-relay → 各渠道 | Alertmanager 只生成配置；relay 增加渠道 |
 
-**为什么事件也进 Alertmanager，而不是由接入层直接发到群里：** 这样分组去重、恢复、静默、抑制、分级路由都只有一套。值班的人只需要学一个地方怎么静默告警。旧的 `/webhook/sentry → 飞书` 直连路径在 v0.5.x 期间保留，会打弃用日志；新配置默认走 Alertmanager（[§17 决定 10](#17-决定可覆盖)）。
+**为什么事件也进 Alertmanager，而不是由接入层直接发到群里：** 这样分组去重、恢复、静默、抑制、分级路由都只有一套。值班的人只需要学一个地方怎么静默告警。旧的 `/webhook/sentry → 飞书` 直连路径在 v0.10.0 删除（[§17 决定 10](#17-决定可覆盖)）。
 
 
 ## 4. 统一分级与标签
@@ -114,9 +115,9 @@ flowchart LR
 
 | 级别 | 含义 | 出口 | Alertmanager 节奏（生成的默认值） |
 |---|---|---|---|
-| **P0** | 立刻处理 | `tiers.P0.route`（默认 `p0_prod`）。卡片会 @ `mention` 里列出的人。可选升级出口 `escalate`（PagerDuty / Better Stack） | `group_wait 10s`，`group_interval 1m`，`repeat_interval 30m`（`tiers.P0.repeat`） |
-| **P1** | 当天处理 | `p1_ops` | `group_wait 30s`，`group_interval 5m`，`repeat_interval 4h` |
-| **P2** | 本周处理 | `p2_digest`，每天汇总一次（[§7.3](#73-p2-每日汇总两种做法都支持)） | relay 模式：`repeat_interval 24h`，用来刷新缓冲；alertmanager 模式：`group_interval 24h` |
+| **P0** | 立刻处理 | `notify.P0` 里的每个 webhook。某一项写了 `at` 就 @ 这些人；也可以列 PagerDuty / Better Stack | `group_wait 10s`，`group_interval 1m`，`repeat_interval 30m`（`hub.repeat.P0`） |
+| **P1** | 当天处理 | `notify.P1` | `group_wait 30s`，`group_interval 5m`，`repeat_interval 4h` |
+| **P2** | 本周处理 | `notify.P2`，每天汇总一次（[§7.3](#73-p2-每日汇总两种做法都支持)） | relay 模式：`repeat_interval 24h`，用来刷新缓冲；alertmanager 模式：`group_interval 24h` |
 
 ### 4.2 标签与注解
 
@@ -160,8 +161,8 @@ flowchart LR
 
 接入层是 alert-relay 上的一组端点：`/ingest/<name>` 接 webhook，`/ingest/email` 接邮件。每收到一个请求，依次做五件事：
 
-1. **验证来源。** relay token 必须正确；映射文件声明了签名方式、并且设置了签名密钥时，还要验签。签名方式是通用的 `hmac_sha256`（可带前缀，比如 GitHub 的 `sha256=`）或 `timestamped_hmac_sha256`，不按服务商写代码。
-2. **选映射。** 找到第一个 `match` 条件命中的映射文件。没有命中就返回 202，算作 ignored。
+1. **验证来源（fail-closed）。** 映射文件声明了 `verify` 时只认签名，不需要 token；签名密钥变量为空时拒收全部事件（503，并在日志里写明变量名）。签名方式是通用的 `hmac_sha256`（可带前缀，比如 GitHub 的 `sha256=`）或 `timestamped_hmac_sha256`，不按服务商写代码。没有 `verify` 的映射要在 `Authorization` 头里带 `ALERT_RELAY_INGEST_TOKEN`；只有写了 `accept_query_token: true` 的映射才接受 `?token=`，用于既不能设请求头、也不能签名的发送方（token 会留在对方日志里，validate 会警告）。
+2. **选映射。** 找到第一个 `match` 条件命中的映射文件。没有命中、但请求带了有效 token 或有效签名，就返回 202，算作 ignored；否则返回 401。
 3. **转换。** 按 JSONPath、模板、正则和查表规则生成标签与注解，再按 `severity_rules` 定级别。
 4. **定恢复时间。** 命中 `resolve.when`（恢复事件）就设 `endsAt=now`；否则设 `endsAt = now + resolve.after`，到时自动结束。
 5. **交给 Alertmanager。** `POST /api/v2/alerts`。Alertmanager 不可用时返回 502，让发送方重试。
@@ -210,14 +211,14 @@ flowchart LR
   - 拨测失败时，抑制同一地址的"响应慢"告警。
 - 静默用 Alertmanager 自带的功能：`amtool silence add` 或 Alertmanager UI。
 
-### 7.2 P0 升级
+### 7.2 P0 呼叫工具
 
-默认不转给外部工具：P0 未恢复时，每隔 `tiers.P0.repeat`（默认 30 分钟）重复提醒一次。需要确认、排班或电话时，设置 `tiers.P0.escalate`：
+默认不转给外部工具：P0 未恢复时，每隔 `hub.repeat.P0`（默认 30 分钟）重复提醒一次。需要确认、排班或电话时，在 `notify.P0` 里多列一项：
 
 - `{channel: pagerduty, routing_key: ${VAR}}`：调用 PagerDuty Events API v2，恢复时会自动 resolve；
-- `{channel: betterstack, webhook: ${VAR}}`：调用 Better Stack 的 Incoming webhook，`incident.id` 和 `incident.status` 用来做去重和恢复。
+- `{channel: betterstack, url: ${VAR}}`：调用 Better Stack 的 Incoming webhook，`incident.id` 和 `incident.status` 用来做去重和恢复。
 
-升级出口就是 P0 路由里多加的一个渠道。它和其他渠道一样发送、一样重试。
+它就是 `notify.P0` 里的一个渠道，和其他渠道一样发送、一样重试。只写在 P0 下，就只有 P0 告警会呼叫它。
 
 ### 7.3 P2 每日汇总：两种做法都支持
 
@@ -225,28 +226,30 @@ flowchart LR
 |---|---|---|
 | 做法 | Alertmanager 把 P2 发给 relay，relay 缓冲起来（写进 `state_file`，重启不丢），每天在 `digest.at`（`hub.timezone` 时区）发一张汇总卡片。卡片列出还在触发的告警，以及上次汇总以来已恢复的条数 | 由 Alertmanager 的 P2 路由完成：`group_by [severity]`，`group_interval 24h` |
 | 发送时刻 | 固定 | 不固定，取决于第一条 P2 什么时候出现 |
-| 手动发送 | `curl -XPOST <relay>/digest/flush`（带 relay token） | 不支持 |
+| 手动发送 | `curl -XPOST <relay>/digest/flush`（带 `ALERT_RELAY_ADMIN_TOKEN`） | 不支持 |
 | 状态 | relay 的状态文件，放在数据卷里 | 只在 Alertmanager 里 |
 
 ### 7.4 relay 端点与渠道
 
-| 端点 | 用途 |
-|---|---|
-| `POST /webhook/alertmanager` | 出口：Alertmanager 把告警组交给 relay |
-| `POST /ingest/<name>`、`POST /ingest/email` | 事件接入（[§6](#6-事件类接入层与映射文件)） |
-| `GET\|POST /heartbeat/<name>` | 心跳上报（只接受已声明的心跳名） |
-| `POST /webhook/watchdog` | Watchdog 告警到达后，去 ping 外部死信开关（`DEADMAN_HEARTBEAT_URL`），最多每分钟一次 |
-| `GET /digest`、`POST /digest/flush` | 查看 P2 缓冲；立即发送汇总 |
-| `GET\|PUT /demo/metrics/<name>` | 演示用的指标源，只在 demo 配置下开启 |
-| `GET /metrics` | 按路由和渠道统计的送达次数、接入次数、心跳时间、缓冲条数 |
-| `POST /webhook/sentry` | **已弃用**：v0.4 的 Sentry 直连飞书，保留到下一个小版本 |
+| 端点 | 鉴权 | 用途 |
+|---|---|---|
+| `POST /webhook/alertmanager`、`/webhook/grafana` | ingest token | 出口：Alertmanager 把告警组交给 relay |
+| `POST /ingest/<name>`、`POST /ingest/email` | 签名，或 ingest token（[§6.1](#61-接入层做什么)） | 事件接入（[§6](#6-事件类接入层与映射文件)） |
+| `GET\|POST /heartbeat/<name>` | ingest token（只认请求头） | 心跳上报（只接受已声明的心跳名） |
+| `POST /webhook/watchdog` | ingest token | Watchdog 告警到达后，去 ping 外部死信开关（`DEADMAN_HEARTBEAT_URL`），最多每分钟一次。这是唯一会 ping 死信开关的地方：Prometheus、Alertmanager、relay 任何一环停了，ping 就停，外部开关报警 |
+| `GET /digest`、`POST /digest/flush` | admin token | 查看 P2 缓冲；立即发送汇总 |
+| `POST /-/reload` | admin token | 重新读取配置，整体替换（请求看到的要么是旧配置要么是新配置），汇总和 IMAP 后台任务按新配置重启 |
+| `GET /metrics` | admin token | 按级别和渠道统计的送达次数、接入次数、心跳时间、缓冲条数；Prometheus 用 `secrets_dir/relay_admin_token` 抓取 |
+| `GET\|PUT /demo/metrics/<name>` | admin token | 演示用的指标源，只在 demo 配置下开启 |
+| `GET /healthz`、`/readyz` | 公开 | 存活检查，返回 `config_sha256` |
 
-所有接收端点都要 `ALERT_RELAY_WEBHOOK_TOKEN`，可以放在 `Authorization: Bearer` 头里，也可以用 `?token=` 参数。
+两个 token 都放在 `Authorization: Bearer` 头里，管理端点不接受 `?token=`。没有设置 `ALERT_RELAY_INGEST_TOKEN` 和 `ALERT_RELAY_ADMIN_TOKEN`，或两者相同时，relay 拒绝启动。
 
-渠道：飞书、Slack、Telegram、Discord、通用 webhook，以及两个升级出口 PagerDuty、Better Stack。它们都实现同一个渠道接口（[§18.5](#185-通知渠道-provider)）。
+渠道：飞书、Slack、Telegram、Discord、通用 webhook，以及 PagerDuty、Better Stack。它们都实现同一个渠道接口（[§18.5](#185-通知渠道-provider)）。`notify` 里没写 `channel` 的项，relay 发送时按 URL 识别渠道（每个渠道的 `url_pattern`），认不出来的按通用 webhook 发送。
 
-- 一个路由可以同时发给多个渠道，各渠道独立重试，只要有一个渠道送达就算成功。
-- @值班只出现在触发卡片上，不出现在恢复卡片上。
+- 一个级别可以同时发给多个 webhook，各自独立重试，只要有一个送达就算成功。
+- @ 只出现在触发卡片上，不出现在恢复卡片和 P2 汇总上。
+- 卡片里来自外部的文字（标签、注解）由各渠道自己转义，不会变成 @所有人或链接；按钮只接受 https 地址；出站请求不跟随重定向。
 
 | | 飞书 | Slack | Telegram | Discord |
 |---|---|---|---|---|
@@ -275,13 +278,14 @@ flowchart LR
 
 ## 9. 团队级 stack.yml
 
-一份 `stack.yml` 管一个团队，分三块：
+一份 `stack.yml` 管一个团队，分四块：
 
-- `hub`：部署目标、级别和路由、渠道、邮件接入；
+- `notify`：每个级别发到哪些 webhook；
+- `hub`：部署目标、时区、汇总时间、重复间隔、邮件接入；
 - `resources`：共用资源只写一次，用 `used_by` 列出使用它的项目；
 - `projects`：拨测、心跳、别名、tier。
 
-`projects` 为准；`health_sources` 只用来补充 `projects` 里没有的项目，并读取它们的 tier、探测地址和心跳（[§17 决定 14](#17-决定可覆盖)）。完整示例见 [`examples/notification-hub/stack.yml`](../examples/notification-hub/stack.yml)，字段表见 [上手指南 §7](notification-hub-quickstart.md#7-stackyml-字段参考)，schema 见 [`.keel-stack/schema.json`](../.keel-stack/schema.json)。
+项目只在 `projects` 里声明（[§17 决定 14](#17-决定可覆盖)）。完整示例见 [`examples/notification-hub/stack.yml`](../examples/notification-hub/stack.yml)，字段表见 [上手指南 §7](notification-hub-quickstart.md#7-stackyml-字段参考)，schema 见 [`.keel-stack/schema.json`](../.keel-stack/schema.json)。
 
 ## 10. 两种部署，同一套配置
 
@@ -292,12 +296,12 @@ keel-stack 只生成配置（v0.6.0 起），用什么方式运行见 [怎么运
 | 你要运行什么 | Prometheus、Alertmanager、blackbox、json_exporter、alert-relay（也可以合并进已有的 Prometheus 和 Alertmanager） | Alloy（抓取后用 remote_write 写入）、blackbox、json_exporter、alert-relay |
 | 规则和路由 | 生成的 `rules/*.yml` 和 `alertmanager.yml`，由你挂载或合并 | **相同的文件**，由你用 `mimirtool rules load` / `mimirtool alertmanager load` 上传（命令在 RUNNING.md） |
 | relay 的可达性 | 接入端点要能从公网访问 | 必须能从公网访问：Grafana Cloud 的 Alertmanager 要调用 `hub.public_url` |
-| relay token | Alertmanager 从 `secrets_dir/relay_token` 读取 | 只在上传时写进配置，生成的文件里只有占位符 |
+| relay token | Alertmanager 从 `secrets_dir/relay_ingest_token` 读取，Prometheus 从 `secrets_dir/relay_admin_token` 读取 | ingest token 只在上传时写进 Alertmanager 配置，生成的文件里只有占位符 |
 | 上传 / 重载 | 人工：curl `/-/reload` | 人工：mimirtool |
 
 两种部署的差别只在部署目标层（`keel_stack/hub/targets/`），规则、路由、映射文件和 relay 配置都相同，测试会检查这一点。
 
-alert-relay 以镜像发布：`ghcr.io/brizenchi/keel-stack-relay:<版本>`（amd64 和 arm64）。release 流程由 CI 构建并推送，镜像可见性和仓库一致（私有），拉取前要先 `docker login ghcr.io`。
+alert-relay 以公开镜像发布：`ghcr.io/neobangllc/keel-stack-relay:<版本>`（amd64 和 arm64），不用登录就能拉取。release 流程由 CI 构建并推送；基础镜像按 digest 钉住，Actions 按完整 commit SHA 钉住，由 Dependabot 提更新。
 
 ## 11. 命令与生成结果
 
@@ -331,19 +335,18 @@ v0.8.0 起这些都不是 keel-stack 命令。每次 build 生成的 `RUNNING.md
 - **检查有没有接好**：Prometheus 的 `/targets` 和 `/rules`，Alertmanager 的 Status 页，relay `/healthz` 返回的 `config_sha256` 和 `sha256sum relay/config.json` 比对，再加上每个资源和项目的接线清单（清单内容来自服务商模块的 `checklist` 字段）。
 - **演练**：每个级别 `curl POST <alertmanager>/api/v2/alerts` 一条测试告警。
 - **静默**：`amtool silence add|query|expire`，或者用 Alertmanager UI。
-- **P2 汇总**：`curl <relay>/digest` 查看缓冲，`curl -XPOST <relay>/digest/flush` 立即发送。这两个是 relay 服务自己的端点，一直保留。
+- **P2 汇总**：带 admin token，`curl <relay>/digest` 查看缓冲，`curl -XPOST <relay>/digest/flush` 立即发送。这两个是 relay 服务自己的端点，一直保留。
 - 只有需要拉数值的服务商才需要只读凭据（[§5](#5-数值类exporter--prometheus-规则)），而且凭据只放在你的环境里。
 
 ## 13. v0.4.0 现有功能的新角色
 
 | 现有功能 | 新定位下的角色 | 兼容性 |
 |---|---|---|
-| `health.yml`（schema 1.1，由 keel 生成） | 通过 `health_sources` 自动发现项目，作为补充：读取 tier、探测地址和心跳 | 不变，keel 不需要改 |
-| `stack.yml` 的 `providers:`、`services:`、`health_sources` | 继续有效，作为声明由 `validate` 检查；`health_sources` 还会把服务变成中枢的项目 | 不变 |
+| `health.yml`、`stack.yml` 的 `providers:`、`services:`、`health_sources` | **v0.10.0 删除**：keel v3 不再生成 `health.yml`。服务写在 `projects:` 里 | `validate` 报错并说明改用 `projects:` |
 | `plan` / `apply`（Sentry、Better Stack） | **v0.8.0 删除**：改为按 RUNNING.md 的接线清单在服务商界面里操作 | 命令打印一行提示，退出码 2 |
 | `doctor`、`verify`、`silence`、`digest`、`deploy`、`notify-test` | **v0.8.0 删除**：改为 [§12](#12-人工操作检查演练静默汇总) 的人工做法 | 命令打印一行提示，退出码 2 |
 | alert-relay `/webhook/alertmanager`、`/webhook/grafana` | 就是中枢的出口 | 不变 |
-| alert-relay `/webhook/sentry` | 弃用，会打日志；只按 Sentry level 定级。推荐使用 `/ingest/sentry` | 行为不变 |
+| alert-relay `/webhook/sentry`、`/verify/sentry` | **v0.10.0 删除**，改用 `/ingest/sentry` | 返回 404 |
 | `sync` / `up` 和自建可观测栈（presets、6 个槽位） | **v0.7.0 删除**：keel-stack 只接入已部署的组件 | 旧命令给出迁移提示后退出（退出码 2） |
 | Contracts A / B / C（与 keel 的约定） | 不受影响 | 不变 |
 
@@ -371,7 +374,7 @@ v0.8.0 起这些都不是 keel-stack 命令。每次 build 生成的 `RUNNING.md
 |---|---|
 | `tests/test_core.py` | 三个命令（init 的两个模板都能通过 validate 和 build、不覆盖已有文件；validate 能发现各类格式错误；被删命令的退出码和提示）；所有示例都能 validate 和 build；relay 的基础端点 |
 | `tests/test_channels.py` | 每个注册的渠道都要过：配置检查、触发和恢复两种卡片、超长截断、请求体里没有凭据、回执判断、429 重试 |
-| `tests/test_relay_hub.py` | 接入引擎；每个内置映射文件的 `examples`；relay 的接入、多渠道发送、P2 缓冲（含重启后恢复、手动发送、定时）、心跳、Watchdog、token、弃用的 Sentry 路径 |
+| `tests/test_relay_hub.py` | 接入引擎；每个内置映射文件的 `examples`；relay 的接入鉴权（签名、ingest token、空密钥拒收）、一个级别多个 webhook、卡片转义、P2 缓冲（含重启后恢复、手动发送、定时、时区、不 @ 人）、心跳、Watchdog 才 ping 死信开关、并发热重载、后台任务随重载重启 |
 | `tests/test_hub.py` | build 的确定性、生成文件里没有凭据、只生成原生配置；镜像版本一致；配置校验；数值来源、事件来源、邮件来源（HTTP、RFC 822、IMAP、用 node 跑生成的 Worker）、告警引擎 API（接入告警的格式）、部署目标（共用文件相同、RUNNING.md 给出人工步骤）的一致性测试；核心代码里不出现服务商、渠道、部署目标名字的分支 |
 | `tests/upstream_validate.py` | 用两种部署目标构建示例，再用 promtool、amtool、blackbox_exporter 校验生成结果；为每个服务商模块生成 promtool 单元测试，验证 P0/P1/P2 阈值按声明触发 |
 
@@ -382,19 +385,20 @@ v0.8.0 起这些都不是 keel-stack 命令。每次 build 生成的 `RUNNING.md
 | # | 问题 | 决定 | 怎么覆盖 |
 |---|---|---|---|
 | 1 | 接入层放在哪里 | 作为 alert-relay 的端点，不拆成单独的服务 | — |
-| 2 | P2 怎么汇总 | relay 每天定时汇总，默认 09:00，时区可配；缓冲写在本地文件里，重启不丢。Alertmanager 长间隔方式也保留为选项 | `tiers.P2.digest: {mode: alertmanager}`；`at`；`hub.timezone` |
-| 3 | P0 要不要升级 | 默认不转给外部工具，未恢复时每 30 分钟重复提醒。Better Stack、PagerDuty 是可选的升级出口 | `tiers.P0.repeat`；`tiers.P0.escalate` |
+| 2 | P2 怎么汇总 | relay 每天定时汇总，默认 09:00，时区可配；缓冲写在本地文件里，重启不丢。Alertmanager 长间隔方式也保留为选项 | `hub.digest: {mode: alertmanager}`；`at`；`hub.timezone` |
+| 3 | P0 要不要呼叫外部工具 | 默认不转，未恢复时每 30 分钟重复提醒。Better Stack、PagerDuty 可以列在 `notify.P0` 里 | `hub.repeat.P0`；`notify.P0` |
 | 4 | 邮件怎么接入 | 默认用 Cloudflare Email Worker（代码由 keel-stack 生成和维护），同时提供通用 HTTP 端点。v0.5.0 也实现了 IMAP | `hub.email_ingest` |
 | 5 | Supabase 的凭据 | 接受用 secret key，只放在中枢的环境变量里，文档写清风险。没有 key 时只用邮件推送 | 删掉 `credentials` 即可关闭拉取 |
 | 6 | 推和拉重叠 | 用同一个 `alertname`，由 Alertmanager 抑制、去重 | 改映射文件里的 `alertname` |
 | 7 | 时序库 | Prometheus（兼容范围见 [§18.4](#184-告警引擎)） | — |
 | 8 | 默认阈值 | 磁盘 80/95%；拨测失败：critical 项目 3 分钟报 P0，其他 5 分钟报 P1；响应慢：超过 2 秒报 P2；证书剩余 14/7/2 天分别报 P2/P1/P0；心跳超过 `max_age` 报 P1 | `resources.*.pull`、`hub.probe_signals` |
 | 9 | "#112" 是什么 | 是 bot 内部的事项编号，需求是 relay 支持 Slack、Telegram、Discord（加上已有的飞书） | — |
-| 10 | Sentry 走哪条路 | 新配置默认走 `/ingest/sentry`，经过 Alertmanager。旧的 `/webhook/sentry` 仍然可用，打弃用日志，只按 Sentry level 定级 | — |
+| 10 | Sentry 走哪条路 | 走 `/ingest/sentry`，经过 Alertmanager，只认签名。旧的 `/webhook/sentry` 在 v0.10.0 删除 | — |
 | 11 | `plan` / `apply` 等连接外部的命令 | v0.8.0 删除：CLI 只做格式校验和生成配置（owner 决定），其余由人操作 | — |
-| 12 | 部署方式 | 自建是一等支持。Grafana Cloud 也已实现并支持自动上传，但上传接口还需要在真实 stack 上核实。**keel-stack 只接入已部署的组件**：不生成 Compose，不启动任何容器（v0.6.0），也不提供参考部署文件（v0.7.0）；relay 以 `ghcr.io/brizenchi/keel-stack-relay` 镜像发布 | `hub.target`；对接方式见 [对接已部署的组件](notification-hub-run.md) |
+| 12 | 部署方式 | 自建是一等支持。Grafana Cloud 也已实现并支持自动上传，但上传接口还需要在真实 stack 上核实。**keel-stack 只接入已部署的组件**：不生成 Compose，不启动任何容器（v0.6.0），也不提供参考部署文件（v0.7.0）；relay 以公开镜像 `ghcr.io/neobangllc/keel-stack-relay` 发布 | `hub.target`；对接方式见 [对接已部署的组件](notification-hub-run.md) |
 | 13 | Email Worker 代码 | 由 keel-stack 生成和维护 | — |
-| 14 | 项目以哪里为准 | 以团队 `stack.yml` 的 `projects` 为准。`health_sources` 自动发现是可选的补充，会读取 tier | `hub.discover_projects: false` |
+| 14 | 项目以哪里为准 | 只在团队 `stack.yml` 的 `projects` 里声明（v0.10.0 删除了 `health_sources` 自动发现） | — |
+| 15 | 通知怎么配 | 只按级别配 webhook（`notify: {P0, P1, P2}`），渠道按 URL 识别；不按项目分群，没有静音时段（owner 决定，v0.10.0） | `{ url, channel, at }` 写明渠道或 @ 人 |
 
 ## 18. 接口一览
 
@@ -439,7 +443,7 @@ v0.8.0 起这些都不是 keel-stack 命令。每次 build 生成的 `RUNNING.md
 
 ### 18.3 邮件接入 provider
 
-- **约定：** 统一的请求 `POST /ingest/email`，带 relay token。请求体有两种：
+- **约定：** 统一的请求 `POST /ingest/email`，在 `Authorization` 头里带 `ALERT_RELAY_INGEST_TOKEN`。请求体有两种：
   - JSON `{from, subject, text, received_at, auth?}`；
   - `Content-Type: message/rfc822` 的原始邮件，relay 会把它解析成同样的字段。
 - **内置：**
@@ -465,15 +469,15 @@ v0.8.0 起这些都不是 keel-stack 命令。每次 build 生成的 `RUNNING.md
 ### 18.5 通知渠道 provider
 
 - **约定：** 继承 `keel_stack.notify.Channel`，实现四个方法：
-  - `config_errors(entry, env) -> [问题]`：检查路由条目是否写齐了这个渠道需要的设置，`validate` 用它；
+  - `config_errors(entry, env) -> [问题]`：检查 `notify` 条目是否写齐了这个渠道需要的设置，`validate` 用它；
   - `target(entry, env) -> Target`：返回目标 URL，以及 chat_id、签名密钥、routing key；
   - `render(card, target) -> payload`：把一个告警组（`Card`：标题、正文、级别、状态、颜色、链接、@ 列表）渲染成这个渠道的 JSON；
   - `receipt(status, body) -> (ok, retryable, detail)`：判断是否送达、是否可以重试。
 
-  另外声明三个属性：`required_env`、`max_chars`、`sample_ok`。HTTP 发送、重试和 fallback 由共用的 `send_reliable` 负责。
-- **内置：** `feishu`、`slack`、`telegram`、`discord`、`webhook`（通用），以及两个升级出口 `pagerduty`、`betterstack`。
-- **怎么新增：** 写一个子类，调用 `register_channel()`。**不用改路由，也不用改其他渠道。**
-- **要过的测试：** `tests/test_channels.py` 会遍历注册表，对每个渠道检查：配置检查、触发和恢复卡片、超长截断、请求体里没有凭据、回执判断（429 和 5xx 可以重试，4xx 不可以），以及经 `send_reliable` 发送时 429 之后能重试成功。
+  另外声明这些属性：`required_env`、`max_chars`、`sample_ok`；`escape(text)` 和 `unsafe_output`：外部文字（relay 用 `notify.untrusted()` 标出）怎么转义，以及转义失败时会出现的 @ 或链接写法；`url_pattern` 和 `sample_url`：哪些 webhook 地址属于这个渠道（用于自动识别）。HTTP 发送、重试和 fallback 由共用的 `send_reliable` 负责，出站请求不跟随重定向。
+- **内置：** `feishu`、`slack`、`telegram`、`discord`、`webhook`（通用），以及 `pagerduty`、`betterstack`。
+- **怎么新增：** 写一个子类，调用 `register_channel()`。**不用改 relay，也不用改其他渠道。**
+- **要过的测试：** `tests/test_channels.py` 会遍历注册表，对每个渠道检查：配置检查、触发和恢复卡片、超长截断、请求体里没有凭据、回执判断（429 和 5xx 可以重试，4xx 不可以）、经 `send_reliable` 发送时 429 之后能重试成功、3xx 不跟随、恶意外部文字（`<at id=all>`、`<!channel>`、`@everyone`、Markdown 链接等）渲染后不会生效、`sample_url` 能被识别为这个渠道。
 
 ### 18.6 部署目标
 
