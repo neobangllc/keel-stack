@@ -1,4 +1,5 @@
-# Keeps the pinned GitHub Actions (full commit SHAs) and the relay base image digest current.
+# Keeps the pinned GitHub Actions (full commit SHAs) and the base image digests current.
+# Base images: digest and patch updates only (python:3.12-alpine stays on 3.12 until we move on purpose).
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -7,5 +8,10 @@ updates:
     groups:
       actions: { patterns: ["*"] }
   - package-ecosystem: docker
-    directory: /services/alert-relay
+    directories: [/services/alert-relay, /services/prober]
     schedule: { interval: weekly }
+    groups:
+      base-images: { patterns: ["*"] }
+    ignore:
+      - dependency-name: python
+        update-types: [version-update:semver-major, version-update:semver-minor]
