@@ -59,6 +59,21 @@ jobs:
           echo "webhook status: anonymous $anon, with token $code (no webhooks configured)"
           test "$anon" = "401" && test "$code" = "502"
 
+      - name: Build the prober image and smoke-test it
+        run: |
+          docker build -q -f services/prober/Dockerfile -t keel-stack-prober:ci .
+          if docker run --rm keel-stack-prober:ci; then echo "prober started without its token"; exit 1; fi
+          d=$(mktemp -d); chmod 755 "$d"
+          python3 -c 'import json,sys; json.dump({"probes": [{"name": "smoke", "command": ["sh", "-c", "echo ok"], "every_seconds": 5, "timeout_seconds": 3}]}, open(sys.argv[1], "w"))' "$d/config.json"
+          chmod 644 "$d/config.json"
+          cid=$(docker run -d -p 127.0.0.1:19116:9116 -e KEEL_PROBER_TOKEN=pt -v "$d/config.json:/etc/keel-prober/config.json:ro" keel-stack-prober:ci)
+          for i in $(seq 1 20); do curl -fsS -H 'Authorization: Bearer pt' http://127.0.0.1:19116/metrics | grep -q 'keel_probe_success{probe="smoke"} 1' && break; sleep 1; done
+          anon=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19116/metrics)
+          ok=$(curl -fsS -H 'Authorization: Bearer pt' http://127.0.0.1:19116/metrics | grep -c 'keel_probe_success{probe="smoke"} 1' || true)
+          docker rm -f "$cid" >/dev/null
+          echo "prober /metrics: anonymous $anon, smoke probe ok lines $ok"
+          test "$anon" = "401" && test "$ok" = "1"
+
   hub-e2e:
     name: hub e2e (test-only components + relay image)
     runs-on: ubuntu-latest
@@ -74,10 +89,13 @@ jobs:
       - name: Install Python dependencies
         run: python3 -m pip install --upgrade pyyaml jsonschema
 
-      - name: Build the relay image (same Dockerfile as the release)
-        run: docker build -f services/alert-relay/Dockerfile --build-arg VERSION=ci -t keel-stack-relay:e2e .
+      - name: Build the relay and prober images (same Dockerfiles as the release)
+        run: |
+          docker build -f services/alert-relay/Dockerfile --build-arg VERSION=ci -t keel-stack-relay:e2e .
+          docker build -f services/prober/Dockerfile --build-arg VERSION=ci -t keel-stack-prober:e2e .
 
       - name: Demo against already-running components (tests/e2e/docker-compose.yml, test only)
         env:
           KEEL_STACK_RELAY_IMAGE: keel-stack-relay:e2e
+          KEEL_STACK_PROBER_IMAGE: keel-stack-prober:e2e
         run: bash tests/hub_compose_e2e.sh

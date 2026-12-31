@@ -67,6 +67,8 @@ def alloy_config(hub: Any, common: Rendered) -> str:
             out.append(f"  targets         = [{{ {tgt} }}]")
             out.append(f"  metrics_path    = {_q(job.metrics_path)}")
             out.append(f"  scrape_interval = {_q(job.interval)}")
+            if job.timeout:
+                out.append(f"  scrape_timeout  = {_q(job.timeout)}")
             if job.scheme != "http":
                 out.append(f"  scheme          = {_q(job.scheme)}")
             if params:

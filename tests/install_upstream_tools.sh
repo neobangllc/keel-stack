@@ -8,7 +8,7 @@ set -euo pipefail
 DEST="${1:?usage: install_upstream_tools.sh <dest-bin-dir>}"
 PROMETHEUS_VERSION="2.55.1"     # prom/prometheus:v2.55.1
 ALERTMANAGER_VERSION="0.27.0"   # prom/alertmanager:v0.27.0
-BLACKBOX_VERSION="0.25.0"       # prom/blackbox-exporter:v0.25.0
+BLACKBOX_VERSION="0.30.0"       # prom/blackbox-exporter:v0.30.0
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) OS=linux; ARCH=amd64 ;;

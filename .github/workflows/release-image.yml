@@ -1,7 +1,8 @@
 name: release-image
 
-# Publishes the alert-relay image for a release:
-#   ghcr.io/neobangllc/keel-stack-relay:<version>  (linux/amd64, linux/arm64)
+# Publishes the images of a release (linux/amd64, linux/arm64):
+#   ghcr.io/neobangllc/keel-stack-relay:<version>   alert-relay (services/alert-relay)
+#   ghcr.io/neobangllc/keel-stack-prober:<version>  keel-prober (services/prober)
 # The package is public (like the repository): `docker pull` needs no login.
 on:
   push:
@@ -17,10 +18,20 @@ permissions:
   packages: write
 
 jobs:
-  relay:
-    name: build and push keel-stack-relay
+  image:
+    name: build and push ${{ matrix.image }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: keel-stack-relay
+            dockerfile: services/alert-relay/Dockerfile
+            port: "9095"
+          - image: keel-stack-prober
+            dockerfile: services/prober/Dockerfile
+            port: "9116"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -45,23 +56,26 @@ jobs:
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
-          file: services/alert-relay/Dockerfile
+          file: ${{ matrix.dockerfile }}
           platforms: linux/amd64,linux/arm64
           push: true
           build-args: VERSION=${{ steps.v.outputs.version }}
           tags: |
-            ghcr.io/neobangllc/keel-stack-relay:${{ steps.v.outputs.version }}
-            ghcr.io/neobangllc/keel-stack-relay:latest
+            ghcr.io/neobangllc/${{ matrix.image }}:${{ steps.v.outputs.version }}
+            ghcr.io/neobangllc/${{ matrix.image }}:latest
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.v.outputs.version }}
 
       - name: Verify both platforms and smoke-test the pushed image
         run: |
-          img=ghcr.io/neobangllc/keel-stack-relay:${{ steps.v.outputs.version }}
+          img=ghcr.io/neobangllc/${{ matrix.image }}:${{ steps.v.outputs.version }}
           docker buildx imagetools inspect "$img" | tee manifest.txt
           grep -q "linux/amd64" manifest.txt
           grep -q "linux/arm64" manifest.txt
-          cid=$(docker run -d -p 127.0.0.1:19095:9095 -e ALERT_RELAY_INGEST_TOKEN=in -e ALERT_RELAY_ADMIN_TOKEN=ad "$img")
-          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:19095/healthz && break; sleep 1; done
+          d=$(mktemp -d); chmod 755 "$d"; echo '{"probes": []}' > "$d/config.json"; chmod 644 "$d/config.json"
+          cid=$(docker run -d -p 127.0.0.1:19000:${{ matrix.port }} -e ALERT_RELAY_INGEST_TOKEN=in -e ALERT_RELAY_ADMIN_TOKEN=ad -e KEEL_PROBER_TOKEN=pt \
+                -v "$d/config.json:/etc/keel-prober/config.json:ro" "$img")
+          ok=1; for i in $(seq 1 20); do curl -fsS http://127.0.0.1:19000/healthz && { ok=0; break; }; sleep 1; done
           docker rm -f "$cid" >/dev/null
+          exit $ok

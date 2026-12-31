@@ -184,7 +184,7 @@ def section_build() -> None:
     for name, svc in compose["services"].items():
         ok = svc.get("restart") == "unless-stopped" and svc.get("mem_limit") and svc.get("healthcheck") and (svc.get("logging") or {}).get("options", {}).get("max-file") == "3"
         check(f"e2e compose: {name} has restart / mem_limit / logging / healthcheck", bool(ok))
-    ref_images = {svc["image"].replace("${KEEL_STACK_RELAY_IMAGE:-", "").rstrip("}") for svc in compose["services"].values()}
+    ref_images = {re.sub(r"^\$\{KEEL_STACK_[A-Z]+_IMAGE:-", "", svc["image"]).rstrip("}") for svc in compose["services"].values()}
     want = {v for k, v in IMAGES.items() if k != "alloy"}
     check("e2e compose pins exactly the images in keel_stack/hub/images.py", ref_images == want, f"{sorted(ref_images)} vs {sorted(want)}")
     tools = (REPO_ROOT / "tests" / "install_upstream_tools.sh").read_text()
@@ -192,9 +192,9 @@ def section_build() -> None:
         m = re.search(rf'{var}="([^"]+)"', tools)
         check(f"images.py {key} matches tests/install_upstream_tools.sh", bool(m) and IMAGES[key].endswith(":v" + m.group(1)))
     if shutil.which("docker"):
-        (pathlib.Path(td) / ".env").write_text("ALERT_RELAY_INGEST_TOKEN=t\nALERT_RELAY_ADMIN_TOKEN=a\n")
+        (pathlib.Path(td) / ".env").write_text("ALERT_RELAY_INGEST_TOKEN=t\nALERT_RELAY_ADMIN_TOKEN=a\nKEEL_PROBER_TOKEN=p\n")
         shutil.copy(ref, pathlib.Path(td) / "docker-compose.yml")
-        proc = subprocess.run(["docker", "compose", "--env-file", ".env", "--profile", "json", "config", "--quiet"], capture_output=True, text=True, cwd=td)
+        proc = subprocess.run(["docker", "compose", "--env-file", ".env", "--profile", "json", "--profile", "probes", "config", "--quiet"], capture_output=True, text=True, cwd=td)
         check("e2e compose passes `docker compose config` next to a built stack", proc.returncode == 0, proc.stderr[:400])
 
 
@@ -281,6 +281,7 @@ def section_security() -> None:
     td = pathlib.Path(tempfile.mkdtemp())
     shutil.copy(TEAM, td / "stack.yml")
     shutil.copytree(TEAM.parent / "mappings", td / "mappings")
+    shutil.copytree(TEAM.parent / "checks", td / "checks")
     (td / ".env.example").write_text("".join(l + "\n" for l in (TEAM.parent / ".env.example").read_text().splitlines() if not l.startswith("STRIPE_WEBHOOK_SECRET")))
     from keel_stack.validate import validate_file
 

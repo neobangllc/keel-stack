@@ -7,6 +7,7 @@
 > - 示例：[`examples/notification-hub/`](../examples/notification-hub/README.md)。
 > - 本文讲设计、已定的决定（[§17](#17-决定可覆盖)，都可以覆盖）和接口约定（[§18](#18-接口一览)）。
 > - **v0.8.0 起 CLI 只有 `init`、`validate`、`build` 三个命令**，不连接任何服务商或组件。重载、测试告警、静默、上传、接线都由人操作，`generated/hub/RUNNING.md` 给出现成的命令和清单。
+> - **v0.11.0：** 可配置、可脚本化的拨测（顶层 `probes:`）：HTTP / TCP / DNS / TLS 由 blackbox_exporter 执行，脚本和插件（包括 LLM 健康）由 keel-prober 执行，见 [拨测](probes.md)。
 > - **v0.10.0：** 通知只按级别配 webhook（顶层 `notify: {P0, P1, P2}`，渠道按 URL 识别）；relay 全链路 fail-closed（两个 token、空签名密钥拒收、卡片转义、不跟随重定向）；`health.yml` 契约和 `health_sources` 删除（keel v3 已不再生成 health.yml）。
 
 ## 目录

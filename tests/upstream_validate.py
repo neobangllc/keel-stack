@@ -1,7 +1,8 @@
 """Validate the generated notification hub configs with the real upstream binaries.
 
   promtool check config / rules   prometheus/prometheus.yml, prometheus/rules/hub.rules.yml
-  promtool test rules             a generated unit test per provider module (P0/P1/P2 thresholds)
+  promtool test rules             a generated unit test per provider module (P0/P1/P2 thresholds),
+                                  and one for the configured probes of the team example
   amtool check-config             alertmanager/alertmanager.yml
   blackbox_exporter --config.check  blackbox/blackbox.yml
 
@@ -119,10 +120,61 @@ def module_threshold_tests(td: pathlib.Path) -> list[pathlib.Path]:
     return out
 
 
+def probe_rule_tests(td: pathlib.Path) -> pathlib.Path:
+    """promtool unit test of the generated probe rules (examples/notification-hub probes:)."""
+    from keel_stack.hub.build import build_files
+
+    path = REPO_ROOT / "examples" / "notification-hub" / "stack.yml"
+    _, files = build_files(yaml.safe_load(path.read_text(encoding="utf-8")), path.parent)
+    (td / "probes.rules.yml").write_text(files["prometheus/rules/hub.rules.yml"])
+    series = [
+        # shopkit-login (http, P1, for 3m): fails from the start, slow too (inhibited in Alertmanager, still firing here)
+        {"series": 'probe_success{job="probe/shopkit-login",probe="shopkit-login",project="shopkit"}', "values": "0x20"},
+        {"series": 'probe_duration_seconds{job="probe/shopkit-login",probe="shopkit-login",project="shopkit"}', "values": "3x20"},
+        # ledger-db (tcp, P0, for = every = 1m): fails
+        {"series": 'probe_success{job="probe/ledger-db",probe="ledger-db",project="ledger"}', "values": "0x20"},
+        # nichepop-dns: healthy
+        {"series": 'probe_success{job="probe/nichepop-dns",probe="nichepop-dns",project="nichepop"}', "values": "1x20"},
+        # nichepop-cert: reachable, certificate expires 1 day after t=0 -> P0 band (< 3 days)
+        {"series": 'probe_success{job="probe/nichepop-cert",probe="nichepop-cert",project="nichepop"}', "values": "1x20"},
+        {"series": 'probe_ssl_earliest_cert_expiry{job="probe/nichepop-cert",probe="nichepop-cert",project="nichepop"}', "values": "86400x20"},
+        # queue-depth (keel-prober): runs every minute and fails
+        {"series": 'keel_probe_success{probe="queue-depth"}', "values": "0x20"},
+        {"series": 'keel_probe_last_run_timestamp_seconds{probe="queue-depth"}', "values": "0+60x20"},
+        {"series": 'keel_probe_info{probe="queue-depth",message="queue depth 5000 > 1000"}', "values": "1x20"},
+        # claude (keel-prober): never reported -> ProbeStale
+    ]
+
+    def firing(alert: str, labels: dict[str, str], at: str = "10m") -> dict[str, Any]:
+        sel = ",".join(f'{k}="{v}"' for k, v in {"alertname": alert, **labels, "alertstate": "firing"}.items())
+        return {"expr": f"count(ALERTS{{{sel}}})", "eval_time": at, "exp_samples": [{"labels": "{}", "value": 1}]}
+
+    def silent(alert: str, labels: dict[str, str], at: str = "10m") -> dict[str, Any]:
+        sel = ",".join(f'{k}="{v}"' for k, v in {"alertname": alert, **labels, "alertstate": "firing"}.items())
+        return {"expr": f"count(ALERTS{{{sel}}})", "eval_time": at, "exp_samples": []}
+
+    exprs = [
+        silent("ProbeFailed", {"probe": "shopkit-login"}, "2m"),                       # `for: 3m` not reached yet
+        firing("ProbeFailed", {"probe": "shopkit-login", "severity": "P1", "project": "shopkit"}),
+        firing("ProbeSlow", {"probe": "shopkit-login", "severity": "P1"}),
+        firing("ProbeFailed", {"probe": "ledger-db", "severity": "P0"}, "2m"),
+        silent("ProbeFailed", {"probe": "nichepop-dns"}),
+        firing("CertificateExpiring", {"probe": "nichepop-cert", "severity": "P0"}),
+        silent("CertificateExpiring", {"probe": "nichepop-cert", "severity": "P1"}),
+        firing("ProbeFailed", {"probe": "queue-depth", "severity": "P1"}),
+        silent("ProbeStale", {"probe": "queue-depth"}),
+        firing("ProbeStale", {"probe": "claude", "severity": "P1"}),
+    ]
+    f = td / "probes.test.yml"
+    f.write_text(yaml.safe_dump({"rule_files": ["probes.rules.yml"], "evaluation_interval": "1m",
+                                 "tests": [{"interval": "1m", "input_series": series, "promql_expr_test": exprs}]}, sort_keys=False))
+    return f
+
+
 def hub_validate(tools: dict[str, str], image_tags: dict[str, set[str]]) -> None:
     from keel_stack.hub.build import build_files
 
-    # The pinned images for running hub configs (images.py, also used by docs/run/docker-compose.yml)
+    # The pinned images for running hub configs (images.py, also used by tests/e2e/docker-compose.yml)
     # must match the validator versions.
     from keel_stack.hub.images import IMAGES
 
@@ -162,6 +214,9 @@ def hub_validate(tools: dict[str, str], image_tags: dict[str, set[str]]) -> None
             for f in module_threshold_tests(pathlib.Path(td)):
                 proc = subprocess.run([tools["promtool"], "test", "rules", f.name], capture_output=True, text=True, cwd=td)
                 check(f"[hub module {f.stem.split('.')[0]}] promtool test: P0/P1/P2 thresholds fire as declared", proc.returncode == 0, (proc.stdout + proc.stderr).strip())
+            f = probe_rule_tests(pathlib.Path(td))
+            proc = subprocess.run([tools["promtool"], "test", "rules", f.name], capture_output=True, text=True, cwd=td)
+            check("[hub probes] promtool test: ProbeFailed after `for`, ProbeSlow, certificate bands, ProbeStale", proc.returncode == 0, (proc.stdout + proc.stderr).strip())
 
 
 def main() -> int:

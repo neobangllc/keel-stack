@@ -1,0 +1,19 @@
+# Built-in probe plugin: an OpenAI-compatible Chat Completions endpoint (OpenAI, Azure OpenAI
+# through a gateway, DeepSeek, Moonshot, vLLM, Ollama, LiteLLM, ...). Sends one tiny request;
+# checks HTTP 200, a non-empty reply and (optionally) latency.
+# Use in stack.yml:
+#   probes:
+#     gpt:
+#       use: llm-openai-compatible
+#       with: { base_url: "https://api.openai.com/v1", model: gpt-4o-mini, api_key: "${OPENAI_API_KEY}" }
+#       every: 5m
+name: llm-openai-compatible
+description: OpenAI-compatible Chat Completions health (status, non-empty reply, latency)
+command: [python3, check.py]
+defaults: { every: 5m, timeout: 30s, level: P1 }
+params:
+  model: { required: true, help: "model name as the endpoint expects it" }
+  api_key: { secret: true, help: "API key (${VAR}); leave out for endpoints without auth" }
+  base_url: { default: "https://api.openai.com/v1", help: "base URL up to /v1 (…/chat/completions is appended)" }
+  prompt: { default: "Reply with the single word OK.", help: "what to ask" }
+  max_tokens: { default: 16 }

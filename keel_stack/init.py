@@ -37,9 +37,12 @@ def cmd_init(args: Any) -> int:
     dest = pathlib.Path(args.dir).resolve()
     dest.mkdir(parents=True, exist_ok=True)
     planned: dict[pathlib.Path, str] = {}
+    executable: set[pathlib.Path] = set()
     for f in sorted(src.rglob("*")):
-        if f.is_file():
+        if f.is_file() and "__pycache__" not in f.parts:
             planned[dest / f.relative_to(src)] = f.read_text(encoding="utf-8")
+            if f.stat().st_mode & 0o111:
+                executable.add(dest / f.relative_to(src))   # probe scripts keep their executable bit
     stack_text = planned[dest / "stack.yml"]
     planned[dest / ".env.example"] = env_example_text(stack_text, src)
     written, skipped = [], []
@@ -49,6 +52,8 @@ def cmd_init(args: Any) -> int:
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
+        if path in executable:
+            path.chmod(path.stat().st_mode | 0o755)
         written.append(path)
     for p in written:
         print(f"wrote {p}")

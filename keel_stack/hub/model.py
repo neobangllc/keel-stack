@@ -31,7 +31,8 @@ AUTO_CHANNEL = "auto"   # notify entries without `channel`: alert-relay detects 
 DEMO_FOR = "30s"
 # host:port each generated config uses to reach the other components (hub.endpoints overrides);
 # the defaults are conventional service names (alertmanager, alert-relay, blackbox, json-exporter).
-DEFAULT_ENDPOINTS = {"alertmanager": "alertmanager:9093", "relay": "alert-relay:9095", "probe": "blackbox:9115", "json_exporter": "json-exporter:7979"}
+DEFAULT_ENDPOINTS = {"alertmanager": "alertmanager:9093", "relay": "alert-relay:9095", "probe": "blackbox:9115", "json_exporter": "json-exporter:7979",
+                     "prober": "keel-prober:9116"}
 PROBE_PROVIDER = "blackbox"   # provider module used for projects.*.probes (hub.probe_provider overrides)
 
 
@@ -79,6 +80,7 @@ class Hub:
     mappings: list[dict[str, Any]]
     probe_module: dict[str, Any]
     probe_signals: dict[str, dict[str, Any]]
+    probes: list[Any] = field(default_factory=list)          # configured probes (keel_stack/hub/probes.py)
     ingest_token_env: str = "ALERT_RELAY_INGEST_TOKEN"     # senders: Alertmanager, Worker, heartbeats, unsigned mappings
     admin_token_env: str = "ALERT_RELAY_ADMIN_TOKEN"       # operators and Prometheus: /metrics, /-/reload, /digest
     endpoints: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_ENDPOINTS))
@@ -101,6 +103,12 @@ class Hub:
         for key in ("host_env", "user_env", "password_env"):
             if self.imap.get(key):
                 out.add(str(self.imap[key]))
+        for p in self.probes:
+            out |= p.env_vars()
+        if any(p.runner == "prober" for p in self.probes):
+            from .probes import PROBER_TOKEN_ENV
+
+            out.add(PROBER_TOKEN_ENV)
         return sorted(out)
 
     def pull_resources(self) -> list[Resource]:
@@ -304,6 +312,12 @@ def load_hub(raw: dict[str, Any], base_dir: pathlib.Path) -> Hub:
                                 aliases=[str(a) for a in p.get("aliases") or []], repos=[str(r) for r in p.get("repos") or []],
                                 runbook=str(p.get("runbook") or "")))
         seen.add(str(pname))
+    # configured probes (top-level `probes:`)
+    from .probes import load_probes
+
+    secrets_dir = str(h.get("secrets_dir") or "/run/secrets").rstrip("/")
+    plugins_dir = base_dir / str(h.get("plugins_dir") or "plugins")
+    probes = load_probes(raw, base_dir, seen, plugins_dir, secrets_dir, errors, demo)
     repo_names = [r for p in projects for r in p.repos]
     for dup in sorted({r for r in repo_names if repo_names.count(r) > 1}):
         errors.append(f"repo {dup!r} is listed under more than one project (projects.*.repos)")
@@ -427,10 +441,11 @@ def load_hub(raw: dict[str, Any], base_dir: pathlib.Path) -> Hub:
         mappings=mappings,
         probe_module=probe_module,
         probe_signals=probe_signals,
+        probes=probes,
         errors=errors,
         warnings=warnings,
         endpoints=endpoints,
-        secrets_dir=str(h.get("secrets_dir") or "/run/secrets").rstrip("/"),
+        secrets_dir=secrets_dir,
     )
     if target in TARGETS:
         errors.extend(TARGETS[target].config_errors(hub))

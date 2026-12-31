@@ -278,7 +278,7 @@
         },
         "endpoints": {
           "type": "object",
-          "description": "host:port the generated configs use to reach each component (defaults match docs/run/docker-compose.yml)",
+          "description": "host:port the generated configs use to reach each component",
           "properties": {
             "alertmanager": {
               "type": "string"
@@ -290,6 +290,9 @@
               "type": "string"
             },
             "json_exporter": {
+              "type": "string"
+            },
+            "prober": {
               "type": "string"
             }
           },
@@ -334,6 +337,10 @@
             }
           },
           "additionalProperties": false
+        },
+        "plugins_dir": {
+          "type": "string",
+          "description": "the team's probe plugins (default plugins/ next to stack.yml)"
         }
       },
       "additionalProperties": false
@@ -517,6 +524,150 @@
               "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
             },
             "description": "Code repositories of this project as owner/repo (GitHub CI notifications map to the project)"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "probes": {
+      "type": "object",
+      "description": "Configurable probes: HTTP (method, headers, body, status / body / latency assertions), TCP, DNS, TLS certificates, scripts and plugins (LLM health). Results are metrics; generated rules alert at each probe's level.",
+      "additionalProperties": {
+        "type": "object",
+        "description": "One probe: type http | tcp | dns | tls | script, or use: <plugin>. Fields are checked in detail by keel-stack validate.",
+        "properties": {
+          "type": {
+            "enum": [
+              "http",
+              "tcp",
+              "dns",
+              "tls",
+              "script"
+            ]
+          },
+          "use": {
+            "type": "string",
+            "description": "plugin name (built-in: llm-anthropic, llm-openai-compatible; or plugins/<name>/plugin.yml)"
+          },
+          "every": {
+            "type": "string",
+            "pattern": "^[0-9]+[smhdw]$"
+          },
+          "for": {
+            "type": "string",
+            "pattern": "^[0-9]+[smhdw]$"
+          },
+          "timeout": {
+            "type": "string",
+            "pattern": "^[0-9]+[smhdw]$"
+          },
+          "level": {
+            "enum": [
+              "P0",
+              "P1",
+              "P2"
+            ]
+          },
+          "project": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "runbook_url": {
+            "type": "string"
+          },
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "url": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "server": {
+            "type": "string"
+          },
+          "server_name": {
+            "type": "string"
+          },
+          "record": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "body": {},
+          "insecure": {
+            "type": "boolean"
+          },
+          "expect": {
+            "type": "object",
+            "properties": {
+              "status": {},
+              "body_contains": {
+                "type": "string"
+              },
+              "body_not_contains": {
+                "type": "string"
+              },
+              "body_regex": {
+                "type": "string"
+              },
+              "max_latency": {
+                "type": "string"
+              },
+              "follow_redirects": {
+                "type": "boolean"
+              },
+              "answer": {
+                "type": "string"
+              },
+              "rcode": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "expire_days": {
+            "type": "object",
+            "properties": {
+              "P0": {
+                "type": "number"
+              },
+              "P1": {
+                "type": "number"
+              },
+              "P2": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false
+          },
+          "run": {
+            "type": "string"
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "env": {
+            "type": "object"
+          },
+          "with": {
+            "type": "object"
           }
         },
         "additionalProperties": false

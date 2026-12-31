@@ -30,7 +30,7 @@ keel-stack **只接入已经部署好的服务**：它生成配置并检查接�
 
 | 需要什么 | 说明 |
 |---|---|
-| 已经部署好的组件 | 二选一：<br>• **A. 自己部署**：Prometheus、Alertmanager、blackbox_exporter、alert-relay，用 Docker、Dokploy、Kubernetes 或其他方式都可以。版本参考：[`prom/prometheus:v2.55.1`](https://hub.docker.com/r/prom/prometheus)、[`prom/alertmanager:v0.27.0`](https://hub.docker.com/r/prom/alertmanager)、[`prom/blackbox-exporter:v0.25.0`](https://hub.docker.com/r/prom/blackbox-exporter)、`ghcr.io/neobangllc/keel-stack-relay:0.10.0`。对接要点见 [对接已部署的组件](notification-hub-run.md)。<br>• **B. Grafana Cloud 免费版**：Prometheus 和 Alertmanager 由 Grafana Cloud 托管，你只需要运行 Grafana Alloy（[`grafana/alloy:v1.5.1`](https://hub.docker.com/r/grafana/alloy)）和 alert-relay |
+| 已经部署好的组件 | 二选一：<br>• **A. 自己部署**：Prometheus、Alertmanager、blackbox_exporter、alert-relay，用 Docker、Dokploy、Kubernetes 或其他方式都可以。版本参考：[`prom/prometheus:v2.55.1`](https://hub.docker.com/r/prom/prometheus)、[`prom/alertmanager:v0.27.0`](https://hub.docker.com/r/prom/alertmanager)、[`prom/blackbox-exporter:v0.30.0`](https://hub.docker.com/r/prom/blackbox-exporter)、`ghcr.io/neobangllc/keel-stack-relay:0.11.0`。对接要点见 [对接已部署的组件](notification-hub-run.md)。<br>• **B. Grafana Cloud 免费版**：Prometheus 和 Alertmanager 由 Grafana Cloud 托管，你只需要运行 Grafana Alloy（[`grafana/alloy:v1.5.1`](https://hub.docker.com/r/grafana/alloy)）和 alert-relay |
 | relay 镜像 | `ghcr.io/neobangllc/keel-stack-relay` 是公开镜像，直接 `docker pull`，不用登录 |
 | Python 3.10 以上，加上 PyYAML | keel-stack CLI 需要 |
 | 公网地址或隧道 | 接真实服务商时需要，用 B 方式演示时也需要：服务商和 Grafana Cloud 要能访问到 alert-relay。可以用 `cloudflared tunnel --url http://localhost:9095` 或 `ngrok http 9095` |
@@ -48,9 +48,9 @@ keel-stack **只接入已经部署好的服务**：它生成配置并检查接�
 
 ```bash
 git clone https://github.com/neobangllc/keel-stack.git
-cd keel-stack && git checkout v0.10.0
+cd keel-stack && git checkout v0.11.0
 ./install.sh                      # 安装到 ~/.local/bin/keel-stack
-keel-stack --version              # keel-stack 0.10.0
+keel-stack --version              # keel-stack 0.11.0
 ```
 
 ---
@@ -396,7 +396,9 @@ projects:
 
 ### 3.7 拨测和证书
 
-在项目下写 `probes`，就会自动检查三件事：
+**可配置的拨测**写在顶层 `probes:` 里：HTTP（方法、请求头、请求体，断言状态码、响应体和延迟）、TCP、DNS、TLS 证书、任意脚本，以及插件（包括 LLM 健康）。每个拨测都可以单独设置 `every`、`for`、`level`。写法和部署方式见 [拨测](probes.md)。
+
+最简单的写法是在项目下写 `probes: [URL]`，会自动检查三件事：
 
 - 可用性：`tier: critical` 的项目挂 3 分钟报 P0，其他项目挂 5 分钟报 P1；
 - 响应时间：10 分钟平均超过 2 秒报 P2；
@@ -543,7 +545,7 @@ notify:
 **升级：**
 
 ```bash
-cd <keel-stack 仓库> && git fetch && git checkout v0.10.0 && ./install.sh
+cd <keel-stack 仓库> && git fetch && git checkout v0.11.0 && ./install.sh
 cd ~/acme-hub && keel-stack build      # 然后按 RUNNING.md 重载
 # relay 镜像升级到 generated/hub/RUNNING.md 里写的版本（在你的部署方式里改镜像标签）；状态在持久卷里，不会丢
 ```

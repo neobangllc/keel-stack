@@ -15,9 +15,10 @@ The machine-readable schema is [`.keel-stack/schema.json`](../.keel-stack/schema
 | `notify` | `P0`, `P1`, `P2`: each a list of webhooks. An entry is `"${VAR}"` (the relay detects Feishu, Slack, Discord or Telegram from the URL; anything else is a generic JSON webhook) or `{ url: "${VAR}", channel: <name>, at: [ids], <setting>: "${VAR}" }`, e.g. `sign_secret` for Feishu, or `{ channel: pagerduty, routing_key: "${VAR}" }`. P2 arrives as one digest a day |
 | `hub` | Target, public URL, `timezone` (times on cards and the digest), `digest: { mode, at }`, `repeat: { P0, P1, P2 }`, email ingest, mappings, endpoints, secrets directory |
 | `resources`, `projects` | Shared services (provider modules) and the team's projects |
+| `probes` | Configurable probes: `type: http \| tcp \| dns \| tls \| script` or `use: <plugin>`, each with `every`, `for`, `timeout`, `level`, `project` and type-specific fields ([probes.md](probes.md)). blackbox_exporter runs http / tcp / dns / tls; keel-prober runs scripts and plugins |
 
 Rejected with a pointer to the migration notes:
-- v0.7.0: the self-hosted stack (`presets`, `network`, `ingress`, `otel`, `grafana`, `metrics`, `traces`, `logs`, `errors`, `probes`, `collectors`, `extensions`); v0.8.0: `hub.admin`.
+- v0.7.0: the self-hosted stack (`presets`, `network`, `ingress`, `otel`, `grafana`, `metrics`, `traces`, `logs`, `errors`, `collectors`, `extensions`); v0.8.0: `hub.admin`. (`probes` was reused in v0.11.0 for configurable probes.)
 - v0.10.0: `health_sources`, `services`, `providers`, `credentials`, a pre-hub `notify` (provider / routes / retries), and `hub.routes` / `hub.tiers` / `hub.mentions`. For the last three, `validate` prints the equivalent `notify:` block of your configuration.
 
 ## Commands

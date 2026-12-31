@@ -116,7 +116,10 @@ def section_cli() -> None:
         check("the team template is the shipped example (examples/notification-hub)",
               (team / "stack.yml").read_text() == (REPO_ROOT / "examples" / "notification-hub" / "stack.yml").read_text()
               and sorted(f.name for f in (team / "mappings").iterdir()) == sorted(f.name for f in (REPO_ROOT / "examples" / "notification-hub" / "mappings").iterdir())
-              and all(f.read_text() == (REPO_ROOT / "examples" / "notification-hub" / "mappings" / f.name).read_text() for f in (team / "mappings").iterdir()))
+              and all(f.read_text() == (REPO_ROOT / "examples" / "notification-hub" / "mappings" / f.name).read_text() for f in (team / "mappings").iterdir())
+              and all(f.read_text() == (REPO_ROOT / "examples" / "notification-hub" / "checks" / f.name).read_text() for f in (team / "checks").iterdir()))
+        script = tdir / "team" / "checks" / "queue-depth.sh"
+        check("init keeps the executable bit of probe scripts", script.is_file() and bool(script.stat().st_mode & 0o100), str(script))
 
         # validate: failures
         d = tdir / "minimal"
@@ -318,7 +321,8 @@ def section_offline() -> None:
     import re as _re
 
     mods = ["keel_stack/cli.py", "keel_stack/init.py", "keel_stack/validate.py", "keel_stack/config.py", "keel_stack/credentials.py"]
-    mods += [str(p.relative_to(REPO_ROOT)) for p in (REPO_ROOT / "keel_stack" / "hub").rglob("*.py")]
+    # keel_stack/hub/plugins/ holds probe plugins: data and scripts run by keel-prober, never by the CLI
+    mods += [str(p.relative_to(REPO_ROOT)) for p in (REPO_ROOT / "keel_stack" / "hub").rglob("*.py") if "plugins" not in p.relative_to(REPO_ROOT).parts]
     for rel in mods:
         text = (REPO_ROOT / rel).read_text(encoding="utf-8")
         hits = _re.findall(r"^\s*(?:import|from)\s+(urllib|socket|http\.client|requests|ssl)\b", text, _re.M)
