@@ -2,6 +2,7 @@
 
 ## Purpose & Boundary
 `keel-stack` is format checks and configuration scaffolding for a team's alerting. One `stack.yml` decides severities and which webhooks each level goes to (`notify: {P0, P1, P2}`), one `.env` holds connection keys, and everything else is done by people.
+- **Detection + notification:** configurable probes (`probes:`: http / tcp / dns / tls on blackbox_exporter; scripts and plugins such as LLM health on keel-prober) and provider events / metrics, all ending in Alertmanager → alert-relay → the level's webhooks.
 - **The CLI has exactly three commands:** `init` (a starter `stack.yml` and `.env.example`), `validate` (offline format checks) and `build` (native configs in `generated/hub/` plus `RUNNING.md`).
 - **It never connects to anything:** not providers, not Prometheus / Alertmanager / alert-relay (since v0.8.0). It never deploys anything either: no Compose, no containers, no reference deployment files (since v0.7.0).
 - **Manual equivalents** for the removed `doctor` / `verify` / `silence` / `digest` / `deploy` / `plan` / `apply` live in `RUNNING.md` and `docs/notification-hub-run.md`: curl, amtool, mimirtool and per-resource checklists.
@@ -12,6 +13,7 @@
 - `bin/keel-stack` & `install.sh` — CLI entrypoint and Linux/macOS installer.
 - `keel_stack/` — the CLI (`cli.py`: three commands plus one-line hints for removed ones), `init.py` and its `templates/` (minimal, team = `examples/notification-hub`), `validate.py`, stack.yml resolution (`config.py`), the reliable notifier and channel registry (`notify.py`, used by alert-relay), and the event ingest engine (`ingest.py`, stdlib only).
 - `keel_stack/hub/` — Notification hub model and generator (`build`).
+  - `probes.py`: configurable probes (types in the `PROBE_TYPES` registry; validation, blackbox modules, prober config, rules). Probe plugins are data + scripts in `plugins/<name>/` (built-in: `llm-anthropic`, `llm-openai-compatible`); they run inside keel-prober, never in the CLI.
   - `model.py` holds the model and `render.py` the shared renderers.
   - Deploy targets live in `targets/` (a registry).
   - Provider modules (`providers/*.yml`, including the `checklist` printed in RUNNING.md) and event mappings (`mappings/*.yml`) are data files.
@@ -20,6 +22,7 @@
 - `services/alert-relay/` — Zero-dependency Python HTTP alert router and the hub's edge (ingest, P2 digest, heartbeats, watchdog, `/-/reload`). Delivery logic lives only in `keel_stack/notify.py` (bundled as `keel_notify.py`), and event mapping only in `keel_stack/ingest.py` (bundled as `keel_ingest.py`). Never re-implement either in `app.py`.
   - `Dockerfile` builds the published public image `ghcr.io/neobangllc/keel-stack-relay:<version>` (base image pinned by digest; Dependabot updates it and the SHA-pinned Actions); `.github/workflows/release-image.yml` builds and pushes it on `v*` tags.
   - Fail closed: the relay refuses to start without `ALERT_RELAY_INGEST_TOKEN` and `ALERT_RELAY_ADMIN_TOKEN`; a mapping with `verify` and an empty secret rejects its events; outbound HTTP never follows redirects; external text on cards is marked with `notify.untrusted()` and escaped by each channel's `escape()`.
+- `services/prober/` — keel-prober: zero-dependency runner for script and plugin probes (`ghcr.io/neobangllc/keel-stack-prober:<version>`, built by the same release workflow). Refuses to start without `KEEL_PROBER_TOKEN`; a scrape never runs a check.
 - `examples/` — Reference `stack.yml` files, each with its `.env.example` (notification hub team setup and local demo). The team template in `keel_stack/templates/team` must equal `examples/notification-hub` (a test enforces this).
 - `docs/` — Notification hub (quickstart, connecting deployed components, design), keel integration, configuration reference.
 

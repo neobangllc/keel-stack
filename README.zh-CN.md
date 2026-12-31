@@ -22,7 +22,7 @@ keel-stack build [--check]                 # 先 validate，再把原生配置�
 `generated/hub/` 是给你已部署的组件用的配置：
 - Prometheus（或 VictoriaMetrics / Mimir）的抓取任务和规则；
 - Alertmanager 的路由和抑制规则；
-- blackbox / json_exporter；
+- blackbox / json_exporter，以及运行脚本和插件拨测的 keel-prober；
 - alert-relay；
 - Grafana Cloud 目标下的 Alloy。
 
@@ -35,8 +35,9 @@ keel-stack build [--check]                 # 先 validate，再把原生配置�
 - 上传到 Grafana Cloud：`mimirtool`；
 - 每个资源在服务商那边要做什么的接线清单。
 
-告警覆盖两类：
-- 数值类：磁盘、额度、拨测、证书、心跳；
+告警覆盖三类：
+- 拨测（可配置、可脚本化，见 [docs/probes.md](docs/probes.md)）：HTTP 可配方法、请求头、请求体，断言状态码、响应体和延迟；TCP、DNS、TLS 证书；任意脚本；插件，包括 LLM 健康（`llm-anthropic`、`llm-openai-compatible`）；
+- 数值类：磁盘、额度、证书、心跳；
 - 事件类：Sentry、Stripe、GitHub 主分支 CI 失败、服务商通知邮件。
 
 都按 P0/P1/P2 分级，送到该级别的 webhook。渠道（飞书、Slack、Telegram、Discord，其他按通用 JSON webhook）由 relay 按 URL 自动识别：
@@ -53,6 +54,7 @@ relay 以公开镜像发布：`ghcr.io/neobangllc/keel-stack-relay:<版本>`（a
 ## 文档
 - [上手指南](docs/notification-hub-quickstart.md)：init → validate → build → 对接，含 Grafana Cloud 免费版演示
 - [对接已部署的组件](docs/notification-hub-run.md)：挂载、重载、人工检查，以及 Dokploy / Kubernetes / 已有 Prometheus 的对接要点
+- [拨测：可配置、可脚本化、插件、LLM 健康](docs/probes.md)
 - [设计、决定、接口](docs/notification-hub.md)
 - [配置与命令参考](docs/configuration.md)
 - [与 `keel` 对接](docs/keel-integration.md)：keel 只做代码审查，主分支 CI 失败由 keel-stack 通知
@@ -61,7 +63,7 @@ relay 以公开镜像发布：`ghcr.io/neobangllc/keel-stack-relay:<版本>`（a
 ## 安装
 
 ```bash
-git clone https://github.com/neobangllc/keel-stack.git && cd keel-stack && git checkout v0.10.0
+git clone https://github.com/neobangllc/keel-stack.git && cd keel-stack && git checkout v0.11.0
 ./install.sh                  # 链接到 ~/.local/bin/keel-stack（需要 Python 3.10+ 和 PyYAML，或者 uv）
 keel-stack --version
 ```

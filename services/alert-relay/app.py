@@ -290,7 +290,7 @@ def process_webhook(cfg: dict[str, Any], source: str, payload: dict[str, Any]) -
         status = str(a.get("status") or payload.get("status") or "firing").lower()
         sev = normalize_severity(str(labels.get("severity") or "P1"))
         service = str(
-            labels.get("project") or labels.get("resource") or labels.get("service") or labels.get("job") or labels.get("container") or ""
+            labels.get("project") or labels.get("resource") or labels.get("service") or labels.get("probe") or labels.get("job") or labels.get("container") or ""
         )
         if digest_buffers(cfg, sev):
             DIGEST.add(a, status, sev)

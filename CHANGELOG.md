@@ -2,6 +2,55 @@
 
 All notable changes to `keel-stack` are documented in this file.
 
+## [0.11.0] - 2026-12-31
+
+**Configurable, scriptable probes.** keel-stack covers detection and notification: service health, component health and LLM health. Probes are configured per probe in a top-level `probes:` (docs/probes.md). keel-stack still only generates configs; the components that run probes are yours to deploy.
+
+```yaml
+probes:
+  api-login:
+    type: http
+    method: POST
+    url: https://api.example.com/v1/auth/check
+    headers: { Authorization: "Bearer ${PROBE_TOKEN}" }
+    body: '{"ping":true}'
+    expect: { status: [200], body_contains: '"ok":true', max_latency: 2s }
+    every: 1m
+    for: 3m
+    level: P1
+    project: nichepop
+  db-port:  { type: tcp, target: "db.internal:5432", level: P0 }
+  dns:      { type: dns, target: api.example.com, level: P1 }
+  cert:     { type: tls, target: "api.example.com:443", expire_days: { P1: 14, P0: 3 } }
+  claude:   { use: llm-anthropic, with: { model: claude-haiku-5-5, api_key: "${ANTHROPIC_API_KEY}" }, every: 5m }
+  queue:    { type: script, run: ./checks/queue-depth.sh, env: { QUEUE_TOKEN: "${QUEUE_TOKEN}" }, every: 5m, timeout: 30s }
+```
+
+- **http / tcp / dns / tls run on blackbox_exporter**, with one generated module per probe: method, headers, body, status, body and latency assertions, redirects, DNS record and answer, TLS server name, certificate expiry bands. Secret headers (`Authorization: <scheme> ${VAR}` or a whole `${VAR}`) are read from secret files. blackbox_exporter is pinned to **v0.30.0** (was v0.25.0) for `http_headers` from files.
+- **Scripts and plugins run on keel-prober**, a new image `ghcr.io/neobangllc/keel-stack-prober:<version>` (stdlib Python, published by the same release workflow).
+  - Contract: exit code 0 = ok; an optional last stdout line `{"ok", "message", "latency_ms", "metrics"}`. The message is shown on the card, and `metrics` are exported as `keel_probe_metric`.
+  - Each probe runs on its own schedule with a hard timeout (the process group is killed), at most 8 at a time.
+  - A scrape never starts a check. A probe sees only the variables its config names.
+  - The prober refuses to start without `KEEL_PROBER_TOKEN`; `/metrics` needs it.
+- **Plugins:** a directory with `plugin.yml` (parameters, defaults, command). Built-in plugins: `llm-anthropic` and `llm-openai-compatible`. Each sends one tiny request and fails on a non-200 status, an empty reply, a timeout or `expect.max_latency`. A team adds its own plugins under `plugins/` next to stack.yml (`hub.plugins_dir`) without changing keel-stack. Secret parameters must be `${VAR}`.
+- **Rules:**
+  - `ProbeFailed` at the probe's `level` after `for` (default: one `every`, i.e. two failed checks in a row);
+  - `ProbeSlow` (`expect.max_latency`);
+  - `CertificateExpiring` (from `expire_days`);
+  - `ProbeStale` (keel-prober stopped reporting a probe, or never did);
+  - `ProbeRunnerDown` (blackbox / keel-prober cannot be scraped).
+
+  Alertmanager groups by `probe` too and inhibits a probe's slow and certificate alerts while it fails. Cards show the probe's project or name, and the failure detail (HTTP status / body assertion / script message).
+- `validate` checks every field of every type (required fields, durations, `timeout < every`, `every >= 10s`, levels, projects, assertion keys, header and body secrets, script paths inside the stack directory, plugin parameters).
+- `build` writes the blackbox modules, `prober/config.json`, one scrape job per blackbox probe (interval = `every`), the `hub/prober` job (secret file `prober_token`) and the rules. RUNNING.md says what to mount where and which secret file goes to which container.
+- `projects.<name>.probes: [URL]` keeps working as a 2xx shorthand.
+- Also: `init` keeps the executable bit of template files (the team template has `checks/queue-depth.sh`). The top-level key `probes` (rejected since v0.7.0) has its new meaning.
+
+Tests:
+- `tests/test_probes.py`: 32 validation cases, build output per type, keel-prober contract / timeouts / env isolation / token / schedule, and both LLM plugins against mock endpoints (success, HTTP errors, empty reply, latency, redirect);
+- promtool unit tests of the generated probe rules;
+- the `hub-e2e` job runs keel-prober and blackbox against mock targets: an http assertion failure, a tcp failure, a script that fails and recovers, and the LLM plugin when its endpoint starts failing.
+
 ## [0.10.0] - 2026-12-31
 
 **Breaking: notifications are configured per level only, the relay fails closed, and the health.yml contract is gone.** `keel-stack validate` rejects every removed key and says what to write instead; for the old routes it prints the converted block of your own configuration.

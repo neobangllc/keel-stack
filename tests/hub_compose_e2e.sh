@@ -4,16 +4,23 @@
 # Needs Docker; run by CI (job hub-e2e). Follows the manual steps of generated/hub/RUNNING.md with
 # curl (reload, test alerts per severity, digest flush): the CLI never connects to anything.
 # P0 (pulled metric), P1 (Sentry event), P1 (GitHub CI failure) and its resolve, resolved, P2 digest and the verify drill must reach the sink.
+# Configurable probes (v0.11.0): an http assertion failure, a tcp failure, a script that fails and recovers,
+# and the llm-anthropic plugin against a mock that starts failing (keel-prober image: KEEL_STACK_PROBER_IMAGE).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE="${KEEL_STACK_RELAY_IMAGE:-keel-stack-relay:e2e}"
-WORK="$(mktemp -d)"; SINK_LOG="$WORK/sink.jsonl"; PORT=18080
+PROBER_IMAGE="${KEEL_STACK_PROBER_IMAGE:-keel-stack-prober:e2e}"
+WORK="$(mktemp -d)"; SINK_LOG="$WORK/sink.jsonl"; PORT=18080; TARGET_PORT=18081
+chmod 755 "$WORK"                                  # keel-prober (non-root) reads the mounted stack directory
 KS="$ROOT/bin/keel-stack"
-cleanup() { (cd "$WORK" && docker compose --env-file .env down -v >/dev/null 2>&1) || true; kill "${SINK_PID:-0}" 2>/dev/null || true; }
+cleanup() { (cd "$WORK" && docker compose --env-file .env --profile probes down -v >/dev/null 2>&1) || true; kill "${SINK_PID:-0}" "${TARGET_PID:-0}" 2>/dev/null || true; }
 trap cleanup EXIT
 
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   docker build -q -f "$ROOT/services/alert-relay/Dockerfile" -t "$IMAGE" "$ROOT"
+fi
+if ! docker image inspect "$PROBER_IMAGE" >/dev/null 2>&1; then
+  docker build -q -f "$ROOT/services/prober/Dockerfile" -t "$PROBER_IMAGE" "$ROOT"
 fi
 cp "$ROOT/examples/notification-hub/demo/stack.yml" "$WORK/stack.yml"
 cp "$ROOT/tests/e2e/docker-compose.yml" "$WORK/docker-compose.yml"
@@ -24,6 +31,44 @@ TOKEN="$(rand)"; ADMIN="$(rand)"; GH_SECRET="$(rand)"; SENTRY_SECRET="$(rand)"
 # The sink answers like Feishu, but its URL is not a Feishu URL: name the channel for the test webhooks.
 sed -i 's#P0: \[{ url: "${ALERT_WEBHOOK_P0}", at: \[all\] }\]#P0: [{ url: "${ALERT_WEBHOOK_P0}", channel: feishu, at: [all] }]#; s#P1: \["${ALERT_WEBHOOK_P1}"\]#P1: [{ url: "${ALERT_WEBHOOK_P1}", channel: feishu }]#; s#P2: \["${ALERT_WEBHOOK_P2}"\]#P2: [{ url: "${ALERT_WEBHOOK_P2}", channel: feishu }]#' "$WORK/stack.yml"
 grep -q 'channel: feishu, at: \[all\]' "$WORK/stack.yml"
+# probes against targets on the Docker host (tests/probe_target.py) and a script that reads a state file
+cat >> "$WORK/stack.yml" <<YML
+probes:
+  e2e-http-assert:
+    type: http
+    url: http://host.docker.internal:$TARGET_PORT/broken
+    expect: { status: [200], body_contains: '"ok":true' }
+    every: 15s
+    level: P1
+  e2e-tcp:
+    type: tcp
+    target: host.docker.internal:1
+    every: 15s
+    level: P0
+  e2e-script:
+    type: script
+    run: ./checks/flaky.sh
+    every: 15s
+    timeout: 5s
+    level: P1
+  e2e-llm:
+    use: llm-anthropic
+    with: { model: claude-haiku-5-5, api_key: "\${E2E_LLM_KEY}", base_url: "http://host.docker.internal:$TARGET_PORT" }
+    every: 15s
+    timeout: 10s
+    level: P1
+YML
+mkdir -p "$WORK/checks" "$WORK/e2e-state"
+cat > "$WORK/checks/flaky.sh" <<'SH'
+#!/bin/sh
+state=$(cat "$(dirname "$0")/../e2e-state/flaky" 2>/dev/null || echo fail)
+if [ "$state" = ok ]; then echo '{"ok": true, "message": "flaky ok"}'; exit 0; fi
+echo '{"ok": false, "message": "flaky check says fail (e2e)", "metrics": {"attempt": 1}}'
+exit 1
+SH
+chmod 755 "$WORK/checks" "$WORK/e2e-state" "$WORK/checks/flaky.sh"
+echo fail > "$WORK/e2e-state/flaky"; chmod 644 "$WORK/e2e-state/flaky"
+printf 'KEEL_PROBER_TOKEN=\nE2E_LLM_KEY=\n' >> "$WORK/.env.example"
 cat > "$WORK/.env" <<ENV
 ALERT_RELAY_INGEST_TOKEN=$TOKEN
 ALERT_RELAY_ADMIN_TOKEN=$ADMIN
@@ -31,14 +76,18 @@ ALERT_WEBHOOK_P0=http://host.docker.internal:$PORT/p0
 ALERT_WEBHOOK_P1=http://host.docker.internal:$PORT/p1
 ALERT_WEBHOOK_P2=http://host.docker.internal:$PORT/p2
 KEEL_STACK_RELAY_IMAGE=$IMAGE
+KEEL_STACK_PROBER_IMAGE=$PROBER_IMAGE
 GITHUB_WEBHOOK_SECRET=$GH_SECRET
 SENTRY_CLIENT_SECRET=$SENTRY_SECRET
+KEEL_PROBER_TOKEN=$(rand)
+E2E_LLM_KEY=e2e-llm-key
 ENV
 python3 "$ROOT/tests/hub_sink.py" "$PORT" "$SINK_LOG" & SINK_PID=$!
+python3 "$ROOT/tests/probe_target.py" "$TARGET_PORT" & TARGET_PID=$!
 cd "$WORK"
 "$KS" build
-docker compose --env-file .env config --quiet
-docker compose --env-file .env up -d
+docker compose --env-file .env --profile probes config --quiet
+docker compose --env-file .env --profile probes up -d
 for i in $(seq 1 60); do curl -fsS http://127.0.0.1:9095/healthz >/dev/null 2>&1 && curl -fsS http://127.0.0.1:9093/-/ready >/dev/null 2>&1 && curl -fsS http://127.0.0.1:9090/-/ready >/dev/null 2>&1 && break; sleep 2; done
 A="Authorization: Bearer $TOKEN"
 M="Authorization: Bearer $ADMIN"
@@ -153,4 +202,31 @@ curl -fsS -H "$A" http://127.0.0.1:9095/heartbeat/demo-nightly-job >/dev/null &&
 # dead-man's switch: pinged by the relay only when Alertmanager delivers the Watchdog
 curl -fsS -H "$M" http://127.0.0.1:9095/metrics | grep -q '^keel_hub_watchdog_last_seen_timestamp_seconds' && echo "  [PASS] Watchdog reached the relay through Prometheus -> Alertmanager" \
   || { echo "  [FAIL] no Watchdog at the relay"; exit 1; }
+# configurable probes
+card_has() {  # card_has <path> <title-substring> <text> -> the newest such card contains <text>
+  python3 - "$SINK_LOG" "$1" "$2" "$3" <<'PY'
+import json, sys
+log, path, title, needle = sys.argv[1:5]
+cards = [json.loads(l)["body"]["card"] for l in open(log, encoding="utf-8") if json.loads(l)["path"] == path]
+hit = [c for c in cards if title in c["header"]["title"]["content"]]
+assert hit and needle in json.dumps(hit[-1], ensure_ascii=False), (title, needle, json.dumps(hit[-1:], ensure_ascii=False)[:600])
+PY
+}
+wait_for /p1 "[P1] [e2e-http-assert] ProbeFailed" 150
+card_has /p1 "[P1] [e2e-http-assert] ProbeFailed" "body assertion failed" || exit 1
+echo "  [PASS] http probe card says the body assertion failed"
+wait_for /p0 "[P0] [e2e-tcp] ProbeFailed" 150
+wait_for /p1 "[P1] [e2e-script] ProbeFailed" 150
+card_has /p1 "[P1] [e2e-script] ProbeFailed" "flaky check says fail" || exit 1     # "(e2e)" arrives escaped (&#40;e2e&#41;)
+echo "  [PASS] script probe card shows the script's message"
+echo ok > e2e-state/flaky
+wait_for /p1 "[RESOLVED] [e2e-script] ProbeFailed" 180
+if grep -q 'e2e-llm' "$SINK_LOG"; then echo "  [FAIL] llm probe alerted while the mock was healthy"; exit 1; fi
+echo "  [PASS] llm-anthropic probe quiet while the endpoint answers"
+curl -fsS -XPOST "http://127.0.0.1:$TARGET_PORT/control?llm=fail" >/dev/null
+wait_for /p1 "[P1] [e2e-llm] ProbeFailed" 150
+card_has /p1 "[P1] [e2e-llm] ProbeFailed" "HTTP 500" || exit 1
+echo "  [PASS] llm probe card shows the API error"
+curl -fsS 'http://127.0.0.1:9090/api/v1/query?query=up%7Bjob%3D%22hub%2Fprober%22%7D' | grep -q '"1"\]' && echo "  [PASS] Prometheus scrapes keel-prober with its token" \
+  || { echo "  [FAIL] hub/prober is not up"; exit 1; }
 echo "hub compose e2e: OK"

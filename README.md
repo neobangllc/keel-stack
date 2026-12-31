@@ -16,7 +16,7 @@ keel-stack build [--check]                 # validate, then native configs in ge
 `generated/hub/` holds configs for your already-deployed components:
 - Prometheus (or VictoriaMetrics / Mimir): scrape jobs and rules;
 - Alertmanager: routes and inhibition;
-- blackbox / json_exporter;
+- blackbox / json_exporter, and keel-prober for script and plugin probes;
 - alert-relay;
 - Grafana Alloy, for the Grafana Cloud target.
 
@@ -30,7 +30,8 @@ keel-stack build [--check]                 # validate, then native configs in ge
 - a wiring checklist per resource (what to set up at Sentry, Stripe, GitHub, Supabase, …).
 
 What gets alerted, and where:
-- numeric checks: disk, quota, probes, certificates, heartbeats;
+- configurable probes ([docs/probes.md](docs/probes.md)): HTTP with method / headers / body and status, body and latency assertions; TCP, DNS, TLS certificates; any script; plugins, including LLM health (`llm-anthropic`, `llm-openai-compatible`);
+- numeric checks: disk, quota, certificates, heartbeats;
 - provider events: Sentry, Stripe, failed CI on GitHub default branches, notification emails;
 - graded P0/P1/P2 and delivered to the webhooks of that level (Feishu, Slack, Telegram, Discord or any JSON webhook, detected from the URL):
 
@@ -46,6 +47,7 @@ The relay ships as a public image: `ghcr.io/neobangllc/keel-stack-relay:<version
 ## Docs
 - [Quickstart (中文)](docs/notification-hub-quickstart.md): init → validate → build → connect, with a Grafana Cloud free-tier demo
 - [Connecting already-deployed components (中文)](docs/notification-hub-run.md): mounts, reload, manual checks, Dokploy / Kubernetes / existing Prometheus
+- [Probes: configurable, scriptable, plugins, LLM health (中文)](docs/probes.md)
 - [Design, decisions and interfaces (中文)](docs/notification-hub.md)
 - [Configuration and CLI reference](docs/configuration.md)
 - [Integrating with `keel`](docs/keel-integration.md): keel reviews code; failed CI on main reaches the team through keel-stack
@@ -54,7 +56,7 @@ The relay ships as a public image: `ghcr.io/neobangllc/keel-stack-relay:<version
 ## Install
 
 ```bash
-git clone https://github.com/neobangllc/keel-stack.git && cd keel-stack && git checkout v0.10.0
+git clone https://github.com/neobangllc/keel-stack.git && cd keel-stack && git checkout v0.11.0
 ./install.sh                  # links ~/.local/bin/keel-stack (needs Python 3.10+ with PyYAML, or uv)
 keel-stack --version
 ```

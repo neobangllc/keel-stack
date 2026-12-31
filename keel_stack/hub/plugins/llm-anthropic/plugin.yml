@@ -1,0 +1,20 @@
+# Built-in probe plugin: is the Anthropic API answering for this key and model?
+# Sends one tiny Messages API request; checks HTTP 200, a non-empty reply and (optionally) latency.
+# Use in stack.yml:
+#   probes:
+#     claude:
+#       use: llm-anthropic
+#       with: { model: claude-haiku-5-5, api_key: "${ANTHROPIC_API_KEY}" }
+#       every: 5m
+#       level: P1
+#       expect: { max_latency: 10s }
+name: llm-anthropic
+description: Anthropic Messages API health (status, non-empty reply, latency)
+command: [python3, check.py]
+defaults: { every: 5m, timeout: 30s, level: P1 }
+params:
+  model: { required: true, help: "model id, e.g. claude-haiku-5-5" }
+  api_key: { required: true, secret: true, help: "API key (${VAR})" }
+  base_url: { default: "https://api.anthropic.com", help: "API base URL (a gateway or proxy works too)" }
+  prompt: { default: "Reply with the single word OK.", help: "what to ask" }
+  max_tokens: { default: 16 }

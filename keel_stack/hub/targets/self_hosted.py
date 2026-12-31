@@ -10,6 +10,8 @@ from .base import Target, dump
 
 def prometheus_scrape(hub: Any, job: ScrapeJob) -> dict[str, Any]:
     sc: dict[str, Any] = {"job_name": job.name, "scrape_interval": job.interval, "metrics_path": job.metrics_path}
+    if job.timeout:
+        sc["scrape_timeout"] = job.timeout
     if job.scheme != "http":
         sc["scheme"] = job.scheme
     if job.params:

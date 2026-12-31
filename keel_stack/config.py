@@ -18,7 +18,8 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCHEMA_PATH = REPO_ROOT / ".keel-stack" / "schema.json"
 
 # Top-level keys of the self-hosted stack removed in v0.7.0.
-REMOVED_KEYS = ("presets", "network", "ingress", "otel", "grafana", "metrics", "traces", "logs", "errors", "probes", "collectors", "extensions")
+# (`probes` was one of them until v0.11.0 reused the name for configurable probes.)
+REMOVED_KEYS = ("presets", "network", "ingress", "otel", "grafana", "metrics", "traces", "logs", "errors", "collectors", "extensions")
 REMOVED_HINT = (
     "removed in keel-stack v0.7.0: keel-stack no longer renders or starts a self-hosted stack. "
     "Run your components yourself and connect them with the notification hub (hub: / resources: / projects:); "

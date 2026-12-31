@@ -75,3 +75,49 @@ projects:
   ledger:
     tier: best-effort
     probes: [https://ledger.acme.dev/healthz]
+
+# Configurable probes (docs/probes.md). blackbox_exporter runs http / tcp / dns / tls; keel-prober
+# runs scripts and plugins. Each probe alerts at its own level after failing for `for`
+# (default: one `every`, i.e. two failed checks in a row).
+probes:
+  shopkit-login:                        # an API call with an assertion, not just "is it up"
+    type: http
+    method: POST
+    url: https://shopkit.acme.dev/api/auth/check
+    headers: { Authorization: "Bearer ${SHOPKIT_PROBE_TOKEN}", Content-Type: application/json }
+    body: '{"ping": true}'
+    expect: { status: [200], body_contains: '"ok":true', max_latency: 2s }
+    every: 1m
+    for: 3m
+    level: P1
+    project: shopkit
+  ledger-db:
+    type: tcp
+    target: db.ledger.internal:5432
+    level: P0
+    project: ledger
+  nichepop-dns:
+    type: dns
+    target: nichepop.com
+    record: A
+    level: P1
+    project: nichepop
+  nichepop-cert:
+    type: tls
+    target: nichepop.com:443
+    expire_days: { P1: 14, P0: 3 }
+    project: nichepop
+  claude:                               # LLM health (built-in plugin; llm-openai-compatible works the same way)
+    use: llm-anthropic
+    with: { model: claude-haiku-5-5, api_key: "${ANTHROPIC_API_KEY}" }
+    every: 5m
+    expect: { max_latency: 15s }
+    level: P1
+  queue-depth:                          # any script: checks/queue-depth.sh
+    type: script
+    run: ./checks/queue-depth.sh
+    env: { QUEUE_API_URL: "${QUEUE_API_URL}", QUEUE_TOKEN: "${QUEUE_TOKEN}" }
+    every: 5m
+    timeout: 30s
+    level: P1
+    project: ledger

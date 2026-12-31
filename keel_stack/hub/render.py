@@ -48,6 +48,7 @@ class ScrapeJob:
     via: str = ""                                 # "" | "probe" | "json_exporter" (address goes to __param_target)
     basic_auth: dict[str, str] = field(default_factory=dict)   # {"username": literal, "password_secret": id}
     bearer_secret: str = ""
+    timeout: str = ""                             # scrape_timeout ("" = the scraper's default)
 
 
 @dataclass
@@ -142,6 +143,10 @@ def render_rules(hub: Hub) -> dict[str, Any]:
     if hb_rules:
         groups.append({"name": "hub-heartbeats", "rules": hb_rules})
 
+    from .probes import rules as probe_rules
+
+    groups += probe_rules(hub.probes, _level_rules)
+
     groups.append({"name": "hub-meta", "rules": [{
         "alert": "Watchdog", "expr": "vector(1)", "labels": {"severity": "P2", "signal": "meta"},
         "annotations": {"summary": "Hub pipeline heartbeat (always firing; routed to the dead-man switch, never to a group)"},
@@ -170,7 +175,7 @@ def render_alertmanager(hub: Hub, relay_url: str, http_config: dict[str, Any]) -
         "global": {"resolve_timeout": "5m"},
         "route": {
             "receiver": "relay-p1",
-            "group_by": ["alertname", "resource", "project"],
+            "group_by": ["alertname", "resource", "project", "probe"],
             "group_wait": fast or "30s",
             "group_interval": "1m" if hub.demo else "5m",
             "repeat_interval": hub.repeat["P1"],
@@ -193,6 +198,8 @@ def render_alertmanager(hub: Hub, relay_url: str, http_config: dict[str, Any]) -
             {"source_matchers": ['signal="metric"', 'severity=~"P0|P1"'], "target_matchers": ['signal="event"'], "equal": ["alertname", "resource"]},
             # A down probe makes its slow-response alert noise.
             {"source_matchers": ['alertname="ProbeDown"'], "target_matchers": ['alertname="ProbeSlow"'], "equal": ["instance"]},
+            # A failed configured probe hides its own latency and certificate alerts.
+            {"source_matchers": ['alertname="ProbeFailed"'], "target_matchers": ['alertname=~"ProbeSlow|CertificateExpiring"'], "equal": ["probe"]},
         ],
         "receivers": [
             receiver("relay-p0", "/webhook/alertmanager", True),
@@ -265,14 +272,30 @@ def scrape_jobs(hub: Hub) -> tuple[list[ScrapeJob], dict[str, str], dict[str, An
     if probes:
         jobs.append(ScrapeJob(name="hub/probes", targets=[{"address": u, "labels": {"project": p.name, "tier": p.tier}} for p, u in probes],
                               metrics_path="/probe", params={"module": ["http_2xx"]}, via="probe", interval=interval_override or "60s"))
+    from .probes import PROBER_SECRET, PROBER_TOKEN_ENV, _fmt_dur
+
+    for p in hub.probes:
+        if p.runner != "prober":
+            mod = f"probe_{p.name}".replace("-", "_")
+            jobs.append(ScrapeJob(name=f"probe/{p.name}", targets=[{"address": p.target, "labels": p.labels}], metrics_path="/probe",
+                                  params={"module": [mod]}, via="probe", interval=_fmt_dur(p.every), timeout=_fmt_dur(min(p.timeout + 1, p.every))))
+            secrets.update(p.secret_files)
+    if any(p.runner == "prober" for p in hub.probes):
+        jobs.append(ScrapeJob(name="hub/prober", targets=[{"address": hub.endpoints["prober"], "labels": {}}], interval=interval_override or "30s",
+                              bearer_secret=PROBER_SECRET))
+        secrets[PROBER_SECRET] = PROBER_TOKEN_ENV
     jobs.append(ScrapeJob(name="hub/alert-relay", targets=[{"address": hub.endpoints["relay"], "labels": {}}], interval=interval_override or "30s",
                           bearer_secret=RELAY_ADMIN_SECRET))
     secrets[RELAY_ADMIN_SECRET] = hub.admin_token_env
     return jobs, secrets, {"modules": jx_modules}
 
 
-def render_blackbox() -> dict[str, Any]:
-    return {"modules": {"http_2xx": {"prober": "http", "timeout": "10s", "http": {"method": "GET", "preferred_ip_protocol": "ip4", "valid_status_codes": []}}}}
+def render_blackbox(hub: Hub | None = None) -> dict[str, Any]:
+    from .probes import blackbox_modules
+
+    modules: dict[str, Any] = {"http_2xx": {"prober": "http", "timeout": "10s", "http": {"method": "GET", "preferred_ip_protocol": "ip4", "valid_status_codes": []}}}
+    modules.update(blackbox_modules(hub.probes if hub else []))
+    return {"modules": modules}
 
 
 # ---------------------------------------------------------------------------
@@ -364,6 +387,8 @@ def render_running_notes(hub: Hub, common: "Rendered", engine_rows: list[tuple[s
         rows.append(("blackbox_exporter", IMAGES["blackbox"], "blackbox/blackbox.yml -> /etc/blackbox/blackbox.yml"))
     if needs.get("json_exporter"):
         rows.append(("json_exporter", IMAGES["json_exporter"], "json_exporter/config.yml -> /etc/json_exporter/config.yml"))
+    if needs.get("prober"):
+        rows.append(("keel-prober", IMAGES["prober"], "prober/config.json -> /etc/keel-prober/config.json; the directory of stack.yml -> /etc/keel-prober/stack (read-only)"))
     rows.append(("alert-relay", IMAGES["relay"], "relay/config.json -> /etc/alert-relay/config.json; volume for /var/lib/alert-relay"))
     lines += [f"| {a} | `{b}` | {c} |" for a, b, c in rows]
     lines += ["", "## Addresses the configs use (hub.endpoints)", ""]
@@ -371,7 +396,18 @@ def render_running_notes(hub: Hub, common: "Rendered", engine_rows: list[tuple[s
     lines += ["", f"## Secret files (hub.secrets_dir = `{hub.secrets_dir}`)", "",
               "Each file holds the value of an environment variable; mount them read-only into the containers that read them.", "",
               f"- `{hub.secrets_dir}/{RELAY_INGEST_SECRET}` <- `{hub.ingest_token_env}` (Alertmanager -> alert-relay)"]
-    lines += [f"- `{hub.secrets_dir}/{sid}` <- `{env}`" + (" (Prometheus -> alert-relay /metrics)" if sid == RELAY_ADMIN_SECRET else "") for sid, env in sorted(secrets.items())]
+    from .probes import PROBER_SECRET
+
+    def _who(sid: str) -> str:
+        if sid == RELAY_ADMIN_SECRET:
+            return " (Prometheus -> alert-relay /metrics)"
+        if sid == PROBER_SECRET:
+            return " (Prometheus -> keel-prober /metrics)"
+        if sid.startswith("probe_"):
+            return " (blackbox_exporter: a probe header)"
+        return ""
+
+    lines += [f"- `{hub.secrets_dir}/{sid}` <- `{env}`{_who(sid)}" for sid, env in sorted(secrets.items())]
     lines += ["", "## alert-relay environment", "",
               "Set every variable listed in `.env.example` on the alert-relay container. The relay refuses to start without",
               f"`{hub.ingest_token_env}` and `{hub.admin_token_env}` (two different random values, e.g. `openssl rand -hex 32`).", ""]
@@ -379,6 +415,14 @@ def render_running_notes(hub: Hub, common: "Rendered", engine_rows: list[tuple[s
     if signed:
         lines += [f"Signature secrets must be non-empty: {', '.join(f'`{v}`' for v in signed)}. An empty secret makes the relay",
                   "reject every event of that mapping (HTTP 503); validate cannot see values, only that .env.example lists them.", ""]
+    prober_probes = [p for p in hub.probes if p.runner == "prober"]
+    if prober_probes:
+        env = sorted({v for p in prober_probes for v in p.env_vars()})
+        lines += ["## keel-prober (script and plugin probes)", "",
+                  f"Probes it runs: {', '.join(p.name for p in prober_probes)}. Give the container `KEEL_PROBER_TOKEN`"
+                  + (f" and {', '.join(f'`{v}`' for v in env)}" if env else "") + ". Mount `prober/config.json` and the directory of",
+                  "stack.yml (scripts and plugins/ are read from there; scripts need a shebang and the executable bit). After a new build:",
+                  "", "```bash", f"curl -XPOST -H \"Authorization: Bearer $KEEL_PROBER_TOKEN\" http://{hub.endpoints['prober']}/-/reload", "```", ""]
     lines += manual_steps or []
     lines += _common_manual_steps(hub)
     return "\n".join(lines) + "\n"
@@ -440,9 +484,14 @@ def render_common(hub: Hub, relay_url: str, am_http_config: dict[str, Any], inge
     needs = {
         "probe": any(j.via == "probe" for j in jobs),
         "json_exporter": any(j.via == "json_exporter" for j in jobs),
+        "prober": any(p.runner == "prober" for p in hub.probes),
     }
     if needs["probe"]:
-        files["blackbox/blackbox.yml"] = dump_yaml(render_blackbox(), HEADER)
+        files["blackbox/blackbox.yml"] = dump_yaml(render_blackbox(hub), HEADER)
+    if needs["prober"]:
+        from .probes import prober_config
+
+        files["prober/config.json"] = json.dumps(prober_config(hub.probes), indent=2, ensure_ascii=False, sort_keys=True) + "\n"
     if needs["json_exporter"]:
         files["json_exporter/config.yml"] = dump_yaml(jx, HEADER)
     files["relay/config.json"] = json.dumps(render_relay_config(hub, ingest_am_url), indent=2, ensure_ascii=False, sort_keys=True) + "\n"

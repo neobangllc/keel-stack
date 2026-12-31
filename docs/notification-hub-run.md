@@ -10,10 +10,11 @@ keel-stack 只负责**格式校验和生成配置**。它不提供、不生成�
 |---|---|---|
 | Prometheus（或兼容的 VictoriaMetrics / vmalert、Grafana Mimir） | `self-hosted` 目标必需 | [`prom/prometheus:v2.55.1`](https://hub.docker.com/r/prom/prometheus) |
 | Alertmanager | `self-hosted` 目标必需 | [`prom/alertmanager:v0.27.0`](https://hub.docker.com/r/prom/alertmanager) |
-| blackbox_exporter | 有 `projects.*.probes` 时需要 | [`prom/blackbox-exporter:v0.25.0`](https://hub.docker.com/r/prom/blackbox-exporter) |
+| blackbox_exporter | 有 `projects.*.probes`，或者 http、tcp、dns、tls 拨测时需要 | [`prom/blackbox-exporter:v0.30.0`](https://hub.docker.com/r/prom/blackbox-exporter) |
 | json_exporter | 有 Upstash、Resend 或 `provider: json` 资源时需要 | [`prometheuscommunity/json-exporter:v0.7.0`](https://hub.docker.com/r/prometheuscommunity/json-exporter) |
 | Grafana Alloy | 只有 `grafana-cloud` 目标需要 | [`grafana/alloy:v1.5.1`](https://hub.docker.com/r/grafana/alloy) |
-| alert-relay | 必需 | `ghcr.io/neobangllc/keel-stack-relay:0.10.0`（amd64 和 arm64；公开镜像，不用登录） |
+| keel-prober | 有 `script` 拨测或插件拨测时需要（[拨测](probes.md#部署-keel-prober)） | `ghcr.io/neobangllc/keel-stack-prober:0.11.0`（公开镜像） |
+| alert-relay | 必需 | `ghcr.io/neobangllc/keel-stack-relay:0.11.0`（amd64 和 arm64；公开镜像，不用登录） |
 
 `grafana-cloud` 目标下，Prometheus 和 Alertmanager 由 Grafana Cloud 托管（见 [§6](#6-grafana-cloud)）。
 
@@ -41,7 +42,8 @@ hub:
 |---|---|---|
 | Prometheus | 二选一：<br>• 用 `prometheus/prometheus.yml` 作为主配置，把整个 `prometheus/` 目录挂到 `/etc/prometheus`；<br>• 合并进已有配置：`rule_files` 加上 `rules/hub.rules.yml`，再把 `scrape_configs` 里所有 `job_name` 以 `hub/` 开头的任务复制过去 | `secrets_dir/relay_admin_token`（内容等于 `ALERT_RELAY_ADMIN_TOKEN`，用来抓取 relay 的 `/metrics`），以及拉取数值的密钥文件，文件名见 `RUNNING.md`（例如 `supabase_main_secret_key`）。需要 keel-stack 帮你 reload 的话，启动参数要加 `--web.enable-lifecycle` |
 | Alertmanager | 二选一：<br>• 直接用 `alertmanager/alertmanager.yml`；<br>• 合并进已有配置：加上 4 个 receiver（`relay-p0/p1/p2/watchdog`）、`inhibit_rules`，以及 `route.routes` 下的子路由（可以放在一层 `matchers: [signal=~"metric\|event\|meta\|drill"]` 的父路由下面） | `secrets_dir/relay_ingest_token`，内容等于 `ALERT_RELAY_INGEST_TOKEN` |
-| blackbox_exporter | `blackbox/blackbox.yml` → `/etc/blackbox/blackbox.yml` | 不需要 |
+| blackbox_exporter | `blackbox/blackbox.yml` → `/etc/blackbox/blackbox.yml` | 拨测请求头用到的密钥文件（`probe_*`，见 `RUNNING.md`） |
+| keel-prober | `prober/config.json` → `/etc/keel-prober/config.json`；`stack.yml` 所在目录 → `/etc/keel-prober/stack`（只读） | `KEEL_PROBER_TOKEN`（必填）和拨测里写到的变量；Prometheus 从 `secrets_dir/prober_token` 读取同一个 token |
 | json_exporter | `json_exporter/config.yml` → `/etc/json_exporter/config.yml` | `upstash_*`、`resend_*` 这类密钥文件 |
 | alert-relay | `relay/config.json` → `/etc/alert-relay/config.json`；再挂一个持久卷到 `/var/lib/alert-relay`（P2 汇总缓冲和心跳状态存在这里） | `.env.example` 里列出的全部变量。`ALERT_RELAY_INGEST_TOKEN` 和 `ALERT_RELAY_ADMIN_TOKEN` 必须设置且不同，否则拒绝启动；映射文件声明了签名的密钥（比如 `GITHUB_WEBHOOK_SECRET`）为空时，对应事件全部拒收。对外暴露 9095 端口，最好经过 HTTPS 反向代理，这个地址就是 `hub.public_url` |
 
